@@ -1,6 +1,9 @@
 import type { Schedule } from './types.ts'
 export type { Schedule } from './types.ts'
 
+const SCHEDULE_FORMS =
+  'Use one of: cron "0 7,12 * * *" America/New_York (expression in double quotes), at <ISO time>, in 30m, every 15m'
+
 function duration(text: string) {
   const match = /^(\d+(?:\.\d+)?)\s*(s|m|h|d)$/.exec(text)
   if (!match) throw new Error('Use a duration such as 30m, 2h, or 1d')
@@ -75,7 +78,7 @@ export function parseSchedule(input: string | Schedule, now = Date.now()): Sched
     schedule = { kind: 'every', ms: duration(input.slice(6).trim()) }
   else if (input.startsWith('cron ')) {
     const match = /^cron\s+"([^"]+)"(?:\s+(\S+))?$/.exec(input)
-    if (!match) throw new Error('Use cron "0 9 * * 1-5" Europe/Vienna')
+    if (!match) throw new Error(SCHEDULE_FORMS)
     schedule = {
       kind: 'cron',
       expr: match[1],
@@ -87,7 +90,7 @@ export function parseSchedule(input: string | Schedule, now = Date.now()): Sched
       throw new Error('Intervals must be at least 1s')
   } else if (schedule.kind === 'at') {
     if (!/^\d{4}-\d\d-\d\dT/.test(schedule.time) || !Number.isFinite(Date.parse(schedule.time)))
-      throw new Error('Use an ISO time')
+      throw new Error(SCHEDULE_FORMS)
     schedule.time = new Date(schedule.time).toISOString()
   } else {
     schedule.tz ||= Intl.DateTimeFormat().resolvedOptions().timeZone

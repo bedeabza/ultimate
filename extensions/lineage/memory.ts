@@ -23,7 +23,7 @@ const KINDS = ['decision', 'fact', 'lesson'] as const
 export const LINE_CHARS = 120
 export const BODY_CHARS = 2000
 /** The limits as every writer of memory is told them: the `remember` tool, the landing distiller, review change sets. */
-export const MEMORY_RULES = `slug kebab-case, matching ${MEMORY_SLUG.source} (at most 48 characters); line a single line of at most ${LINE_CHARS} characters; body at most ${BODY_CHARS} characters; at most ${MEMORY_LIMIT} memories per root`
+export const MEMORY_RULES = `line a single line of at most ${LINE_CHARS} characters; body at most ${BODY_CHARS} characters; slug kebab-case, matching ${MEMORY_SLUG.source} (at most 48 characters); at most ${MEMORY_LIMIT} memories per root`
 /**
  * Output tokens a memory distillation may spend, reasoning included: a batch of a few ops with 2000-character bodies
  * does not fit the 2048 of a summary, and an answer cut off there is refused whole.
