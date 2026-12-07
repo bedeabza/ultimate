@@ -919,7 +919,7 @@ it('includes only idle open branches, does not repeat unchanged IDs, clears the 
       ids.idle,
     ]
   }, context)
-  expect((await note())?.entries[0].model[0].content).toBe('No branches are idle.')
+  // None idle any more: no note (a "No branches are idle." once rode @ultimate's inputs), and the next idle one counts.
   expect(await note()).toBeUndefined()
   for (let i = 0; i < 12; i++) {
     const id = await f.conversation(`idle ${i}`)

@@ -276,6 +276,22 @@ export function route(host: ExtensionHost) {
             if (!asked) elsewhere = false
             if (data?.routed !== true) echo = false
           }
+          // An echo that called no tool and asks nothing ("Understood, holding") is an acknowledgement: it reaches the
+          // starter as a note instead of waking it. An answer to a one-way steer still wakes: it may ask for a decision.
+          let ack = echo && !text.includes('?')
+          if (ack) {
+            const page = await tx.scanEntries(
+              {
+                conversationId: id,
+                minEntryId: Math.min(...answered) as EntryId,
+                maxEntryId: answer,
+              },
+              64,
+            )
+            ack =
+              !page.next &&
+              !page.items.some((entry) => entry.model?.some((m) => m.role === 'toolResult'))
+          }
           // A landing with an after-landing step wakes the branch for it: until that turn ran, its work goes on, and
           // stopping after it with nothing under way concludes it.
           const item = (await tx.doc(host.need(WorkspacesApi).doc, ROOT_CONVERSATION_ID)).items[
@@ -285,7 +301,7 @@ export function route(host: ExtensionHost) {
           for (const entryId of answered)
             if ((await tx.entry(entryId))?.kind === 'workspaces.lander-report') woken = true
           const waking = Boolean(item?.afterLanding) && !woken && (await delivering(tx, id))
-          const report = !waking && !(await underway(host, tx, id))
+          const report = !waking && !ack && !(await underway(host, tx, id))
           if (report && item?.afterLanding) {
             delete item.afterLanding
             await host.need(ConversationsApi).concludeIn(tx, [id])

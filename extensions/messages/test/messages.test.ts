@@ -1576,11 +1576,18 @@ it("routes @ultimate's final answer to a branch's reply back to the branch, once
     [false, expect.any(Number)],
   ])
   expect(toBranch[1].text).toContain('Reply from')
-  // The branch woke, and its answer to the routed weigh-in is an echo: @ultimate's answer to it stays local.
+  // The branch woke, and its answer to the routed weigh-in is an echo: @ultimate's answer to it stays local. It called
+  // no tool, so it is an acknowledgement: a note, not a report that wakes @ultimate (#240982/263135).
+  const echo = (await b.from())[1]
   expect((await b.from()).map((m) => [m.re, m.report, m.echo])).toEqual([
     [1, undefined, undefined],
-    [undefined, true, true],
+    [undefined, undefined, true],
   ])
+  const entry = (await f.opened.root.context(context)).entries.find(
+    (e) => e.kind === 'board.message' && (e.data as { id?: number })?.id === echo.id,
+  )
+  expect(entry?.data).toMatchObject({ delivery: 'note' })
+  expect(entry?.input).toBeUndefined()
 })
 it("keeps @ultimate's run going after a message to the user while a branch's report waits on its answer", async () => {
   // ctp #20538 reported; @ultimate messaged only the user, its turn ended there, and the branch sat idle for 2 h.

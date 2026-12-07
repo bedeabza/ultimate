@@ -18,9 +18,9 @@ const Seen = defineDoc<{ key?: string }>({
 })
 
 /**
- * The `watchdog.idle` note for @ultimate (`conversationId`), or undefined when its set of branches is unchanged. With
- * `turnEnd`, @ultimate is idle with its answers delivered: a branch still owed one counts at once, and the note comes
- * only when one does.
+ * The `watchdog.idle` note for @ultimate (`conversationId`), or undefined when its set of branches is unchanged or
+ * empty. With `turnEnd`, @ultimate is idle with its answers delivered: a branch still owed one counts at once, and the
+ * note comes only when one does.
  */
 export async function idleNote(
   tx: Tx,
@@ -100,18 +100,18 @@ export async function idleNote(
   const key = idle.map((branch) => branch.id).join(',')
   if ((seen.key ?? '') === key || (turnEnd && !idle.some((branch) => branch.owed))) return undefined
   seen.key = key
-  const content = idle.length
-    ? [
-        'Open branches idle (30 min, 2 h while awaiting another reply, or waiting on your answer); check on each or conclude it:',
-        ...idle
-          .slice(0, 10)
-          .map(
-            (branch) =>
-              `- #${branch.id} ${branch.title} (${branch.owed ? 'waits on your answer, ' : ''}idle ${branch.idle})`,
-          ),
-        ...(idle.length > 10 ? [`and ${idle.length - 10} more`] : []),
-      ].join('\n')
-    : 'No branches are idle.'
+  // None idle any more: nothing to act on, so no note.
+  if (!idle.length) return undefined
+  const content = [
+    'Open branches idle (30 min, 2 h while awaiting another reply, or waiting on your answer); check on each or conclude it:',
+    ...idle
+      .slice(0, 10)
+      .map(
+        (branch) =>
+          `- #${branch.id} ${branch.title} (${branch.owed ? 'waits on your answer, ' : ''}idle ${branch.idle})`,
+      ),
+    ...(idle.length > 10 ? [`and ${idle.length - 10} more`] : []),
+  ].join('\n')
   return {
     entries: [
       {
