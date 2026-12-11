@@ -39,6 +39,24 @@ export const userActions = ['setupGit']
 const finish = (value: unknown) => ({
   output: [{ type: 'text' as const, text: JSON.stringify(value) }],
 })
+/**
+ * The calls of submit `callId`'s round that run `git commit` (bash, codemode). The round's calls run in parallel, so
+ * submit would check or land the tip before that commit: three "Worktree is dirty" refusals in one week, and a clean
+ * check could land the tip without the commit (ctp #289385).
+ */
+export function committingInRound(
+  content: readonly { type: string; id?: string; name?: string; arguments?: unknown }[],
+  callId: string,
+) {
+  if (!content.some((part) => part.type === 'toolCall' && part.id === callId)) return undefined
+  return content.flatMap((part) =>
+    part.type === 'toolCall' &&
+    part.id !== callId &&
+    /\bgit\b(?:\s+-C\s+\S+)?\s+commit\b/.test(JSON.stringify(part.arguments ?? ''))
+      ? [part.name ?? 'a call']
+      : [],
+  )
+}
 function workspaceId(args: ActionInput<{ id: number }>) {
   const id = args && typeof args === 'object' && !Array.isArray(args) ? args.id : undefined
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)
@@ -262,6 +280,19 @@ export default function workspaceExtension(host: ExtensionHost) {
               ).includes(api.conversationId)
             )
               throw new Error(`Only a top-level main conversation can ${action} its own workspace`)
+            // The response that made this call is among the newest entries.
+            for (const entry of (await tx.scanEntries({ conversationId: api.conversationId }, 20))
+              .items) {
+              const message = entry.model?.[0]
+              if (message?.role !== 'assistant') continue
+              const committing = committingInRound(message.content, api.callId)
+              if (committing === undefined) continue
+              if (committing.length)
+                throw new Error(
+                  `${committing.join(' and ')} in this same round runs git commit, and the calls of one round run in parallel: submit would see the tip before that commit. Submit in the next round, once the commit has finished.`,
+                )
+              break
+            }
           }, caller)
           return finish(
             await service.submit(api.conversationId, divergence ?? '', caller, afterLanding),
