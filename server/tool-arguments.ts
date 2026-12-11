@@ -19,6 +19,15 @@ import type { CallTrace } from './trace.ts'
  * legitimate value would trip it.
  */
 export const MAX_WHITESPACE_RUN = 1000
+/**
+ * How long a stream may send nothing before it is aborted with a retryable error. On 10 Dec 2026 calls stayed open
+ * 15 to 115 minutes with no content (ctp #289385), past the 300 s HTTP idle timeout, which something on the line kept
+ * resetting. Only for APIs that stream while the model works (Anthropic's summarized thinking): a silent reasoning
+ * phase elsewhere can outlast it.
+ */
+export const STALL_MS = 180_000
+const stallsAfter = (model: Pick<Model<Api>, 'api'>) =>
+  model.api === 'anthropic-messages' ? STALL_MS : undefined
 
 /** Records one model call: the trace's `begin`, and the conversation of a provider session id, when known. */
 export type ModelTrace = {
@@ -180,11 +189,15 @@ export function classify(stopReason: string, message = '') {
   return parts.join(' ')
 }
 
-/** The stream `open` returns, ended with an error and aborted once a tool call's arguments degenerate. */
+/**
+ * The stream `open` returns, ended with an error and aborted once a tool call's arguments degenerate, or once it sent
+ * nothing for `stallMs`.
+ */
 export function guardStream(
   open: (signal: AbortSignal) => AssistantMessageEventStream,
   model: Pick<Model<Api>, 'api' | 'provider' | 'id'>,
   signal?: AbortSignal,
+  stallMs = stallsAfter(model),
 ): AssistantMessageEventStream {
   const controller = new AbortController()
   const source = open(signal ? AbortSignal.any([signal, controller.signal]) : controller.signal)
@@ -211,8 +224,26 @@ export function guardStream(
     const error = { ...partial, content: [...partial.content], stopReason: 'error' as const }
     guarded.push({ type: 'error', reason: 'error', error: { ...error, errorMessage } })
   }
+  let stalled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = () => {
+    clearTimeout(timer)
+    if (stallMs === undefined) return
+    timer = setTimeout(() => {
+      stalled = true
+      controller.abort()
+      // Retryable by the same pattern as the degenerate-arguments error below.
+      fail(
+        `Aborted a stalled model call: nothing arrived for ${Math.round(stallMs / 1000)} s; you can retry your request`,
+      )
+    }, stallMs)
+    timer.unref?.()
+  }
+  arm()
   void (async () => {
     for await (const event of source) {
+      if (stalled) return
+      arm()
       if ('partial' in event) partial = event.partial
       if (event.type === 'toolcall_delta') {
         let run = runs.get(event.contentIndex) ?? 0
@@ -236,10 +267,12 @@ export function guardStream(
       if (event.type === 'done' || event.type === 'error') return guarded.end()
     }
     // A source may also settle by its result alone, without a terminal event.
-    guarded.end(await source.result())
-  })().catch((error: unknown) => {
-    fail(`Model stream failed: ${String(error)}`)
-    guarded.end()
-  })
+    if (!stalled) guarded.end(await source.result())
+  })()
+    .catch((error: unknown) => {
+      if (!stalled) fail(`Model stream failed: ${String(error)}`)
+      guarded.end()
+    })
+    .finally(() => clearTimeout(timer))
   return guarded
 }

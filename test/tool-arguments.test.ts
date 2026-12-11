@@ -8,9 +8,14 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durable'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { context } from '../server/harness.ts'
-import { guardStream, guardToolArguments, MAX_WHITESPACE_RUN } from '../server/tool-arguments.ts'
+import {
+  guardStream,
+  guardToolArguments,
+  MAX_WHITESPACE_RUN,
+  STALL_MS,
+} from '../server/tool-arguments.ts'
 
 const cleanups: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -98,6 +103,34 @@ it('settles when the source ends by its result alone', async () => {
     return silent
   }, model)
   expect(await drain(stream)).toEqual({ events: [], result: message })
+})
+
+it('aborts a stream that sends nothing for STALL_MS with a retryable error (ctp #289385: calls hung for an hour)', async () => {
+  vi.useFakeTimers()
+  cleanups.push(async () => void vi.useRealTimers())
+  const { message } = source([])
+  const opened: { signal?: AbortSignal } = {}
+  const silent = createAssistantMessageEventStream()
+  const anthropic = { ...model, api: 'anthropic-messages' }
+  const stream = guardStream((signal) => {
+    opened.signal = signal
+    return silent
+  }, anthropic)
+  silent.push({ type: 'start', partial: message })
+  await vi.advanceTimersByTimeAsync(STALL_MS - 1)
+  // Content keeps the call alive: the clock restarts with each event.
+  silent.push({ type: 'text_start', contentIndex: 0, partial: message })
+  await vi.advanceTimersByTimeAsync(STALL_MS - 1)
+  expect(opened.signal?.aborted).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(opened.signal?.aborted).toBe(true)
+  const { events, result } = await drain(stream)
+  expect(events.map((event) => event.type)).toEqual(['start', 'text_start', 'error'])
+  expect(isRetryableAssistantError(result)).toBe(true)
+  // Other APIs may think silently for longer: no clock.
+  const other = guardStream(() => createAssistantMessageEventStream(), model)
+  await vi.advanceTimersByTimeAsync(STALL_MS * 2)
+  expect(await Promise.race([other.result(), Promise.resolve('open')])).toBe('open')
 })
 
 it('ends with an error when the source fails', async () => {
