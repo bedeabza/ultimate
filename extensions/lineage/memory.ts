@@ -101,7 +101,7 @@ function parseOp(value: unknown, index: number): MemoryOp {
   ].filter(Boolean)
   // Each refusal says what fixes its own field: the misses were bodies just over the limit, rewritten whole on update.
   const fixes = [
-    lineOver && 'shorten the line to about 100 characters, detail goes in the body',
+    lineOver && `shorten the line to about ${LINE_CHARS - 20} characters, detail goes in the body`,
     bodyOver &&
       `rewrite the body to about ${BODY_CHARS - 200} characters (drop what is outdated) or split it across memories`,
   ].filter(Boolean)

@@ -21,7 +21,7 @@ import type {
   TaskRecord,
   Tx,
 } from '@earendil-works/pi-durable'
-import { lookup } from 'node:dns/promises'
+import { Resolver } from 'node:dns/promises'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { rateLimited } from '../../lib/rate-limit.ts'
 import { Messages } from '../messages/api.ts'
@@ -43,8 +43,12 @@ export const NETWORK_POLL = 15_000
 /** The host name a failed lookup in `error` names, as Node's `getaddrinfo ENOTFOUND api.example.com`. */
 export const unresolvedHost = (error: string) =>
   /getaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/.exec(error)?.[1]
+/**
+ * Whether `name` resolves, asking the DNS servers directly with a 3 s cap: getaddrinfo would hold one of Node's few
+ * pool threads with no time limit. A new resolver each time picks up the servers the network has after a wake.
+ */
 const resolvesByDns = (name: string) =>
-  lookup(name).then(
+  new Resolver({ timeout: 3_000, tries: 1 }).resolve(name).then(
     () => true,
     () => false,
   )

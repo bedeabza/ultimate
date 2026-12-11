@@ -460,7 +460,7 @@ describe('side chats', () => {
         ROOT_CONVERSATION_ID,
         context,
       ))!.messages.find((message) => message.text === text)!
-      expect(sent).toMatchObject({ from: f.main, images: { entry: screenshot.id, count: 1 } })
+      expect(sent).toMatchObject({ from: f.main, images: { entries: [screenshot.id], count: 1 } })
       const delivered = (await entries(f.server, sent.to as number)).find(
         (entry) => entry.id === sent.entry,
       )!

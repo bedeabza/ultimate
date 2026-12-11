@@ -1275,6 +1275,16 @@ it('takes every image of the turn as latest, newest first up to the limit (ctp #
         context,
       ),
     )
+  // A newer image over 2 MiB is left out, not the whole message.
+  const big = 'A'.repeat(Math.ceil(((2 * 1024 * 1024 + 3) / 3) * 4))
+  await f.opened.harness.commit(
+    (tx) =>
+      tx.appendEntry(ROOT_CONVERSATION_ID, {
+        kind: 'test.entry',
+        model: result([{ type: 'image', mimeType: 'image/png', data: big }]),
+      } as never),
+    context,
+  )
   // Four images fit: both screenshots go, oldest first, and the input's image is left for another message.
   expect(
     await f.opened.harness.commit(

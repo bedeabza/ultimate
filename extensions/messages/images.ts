@@ -36,22 +36,28 @@ export async function resolveImages(tx: Tx, from: ConversationId, ref: ImagesRef
   }
   const taken: EntryRecord[] = []
   let count = 0
+  let refused: string | undefined
   for (const entry of found) {
     const images = imagesOf(entry)
-    if (count + images.length > maxImages) break
-    for (const image of images)
-      if (
-        !imageMimeTypes.includes(image.mimeType) ||
-        Buffer.byteLength(image.data, 'base64') > maxImageBytes
+    // An entry that cannot go is left out of `latest` (a large image read earlier in the turn), not the whole message.
+    if (
+      images.some(
+        (image) =>
+          !imageMimeTypes.includes(image.mimeType) ||
+          Buffer.byteLength(image.data, 'base64') > maxImageBytes,
       )
-        throw new Error(`images: entry ${entry.id} has an unsupported image or one over 2 MiB`)
+    ) {
+      refused ??= `images: entry ${entry.id} has an unsupported image or one over 2 MiB`
+      continue
+    }
+    if (count + images.length > maxImages) {
+      refused ??= `images: entry ${entry.id} has ${images.length} images; at most ${maxImages} go along`
+      break
+    }
     taken.push(entry)
     count += images.length
   }
-  if (!taken.length)
-    throw new Error(
-      `images: entry ${found[0].id} has ${imagesOf(found[0]).length} images; at most ${maxImages} go along`,
-    )
+  if (!taken.length) throw new Error(refused)
   return { entries: taken.map((entry) => entry.id).toReversed(), count }
 }
 
@@ -59,7 +65,7 @@ export async function resolveImages(tx: Tx, from: ConversationId, ref: ImagesRef
 export function imagesSent(count: number, left: number[]) {
   const sent = ` with ${count} image${count === 1 ? '' : 's'}`
   return left.length
-    ? `${sent} (at most ${maxImages} go along; entries ${left.join(', ')} of this turn did not fit: forward them in another message by entry id)`
+    ? `${sent}; entries ${left.join(', ')} of this turn did not go (at most ${maxImages} images, each a PNG, JPEG, GIF or WebP of at most 2 MiB)`
     : sent
 }
 

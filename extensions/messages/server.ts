@@ -296,7 +296,7 @@ export default function messages(host: ExtensionHost) {
           const withImages = sent?.images
             ? imagesSent(
                 sent.images.count,
-                // The turn's older image entries that did not fit, read again: entries never change.
+                // The turn's image entries that did not go, read again: entries never change.
                 input.images === 'latest'
                   ? (
                       await host
@@ -304,7 +304,8 @@ export default function messages(host: ExtensionHost) {
                         .commit((tx) => turnImageEntries(tx, api.conversationId), ctx)
                     )
                       .map((entry) => entry.id as number)
-                      .filter((entry) => entry < Math.min(...imageEntries(sent.images!)))
+                      .filter((entry) => !(imageEntries(sent.images!) as number[]).includes(entry))
+                      .toReversed()
                   : [],
               )
             : ''
