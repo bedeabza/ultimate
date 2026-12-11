@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { access, link, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, cp, link, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -57,6 +57,7 @@ import type {
   Args,
   Automation,
   AutomationListItem,
+  CreateArgs,
   Effect,
   Run,
   Manifest,
@@ -704,6 +705,61 @@ function backend(host: ExtensionHost) {
       return json(await scripts.status(required(args.id, 'id')))
     return receipt.result
   }
+  /** The service's adopt: a stopped record with an idle watcher, as discovery makes, then its files and a resume. */
+  async function adopt(args: CreateArgs & { ask: string; from: string; key: string }) {
+    const keyed = async () =>
+      Object.values(
+        (await host.harness().snapshot(Automations, BACKGROUND_CONTEXT))?.automations ?? {},
+      ).find((a) => a.key === args.key)
+    if (!(await keyed())) {
+      await validate({ ...args, action: 'create' })
+      const subscribers = [...new Set(await Promise.all((args.subscribers ?? []).map(subscriber)))]
+      const prepared = await agentFor()
+      await host.harness().commit(async (tx) => {
+        const state = await tx.doc(Automations)
+        if (Object.values(state.automations).some((a) => a.key === args.key)) return
+        const id = `A${state.next++}`
+        const name = required(args.name, 'name')
+        const now = Date.now()
+        state.automations[id] = {
+          id,
+          key: args.key,
+          name,
+          enabled: false,
+          script: {
+            ask: required(args.ask, 'ask'),
+            once: args.once ?? true,
+            ...(args.secrets?.length ? { secrets: args.secrets } : {}),
+            conversationId: await agentConversation(tx, prepared, id, name, host.projectRoot),
+            state: 'stopped',
+          },
+          subscribers,
+          ...(args.prompt ? { prompt: args.prompt } : {}),
+          ...(args.agent ? { agent: args.agent } : {}),
+          ...(args.model ? { model: args.model } : {}),
+          ...(args.thinking ? { thinking: args.thinking } : {}),
+          createdAt: now,
+          updatedAt: now,
+          runs: [],
+          fires: 0,
+        }
+      }, BACKGROUND_CONTEXT)
+    }
+    const sub = (await keyed())!
+    // Started before, or changed since: its files are its own now.
+    if (sub.script!.state !== 'stopped' || sub.script!.startedAt) return scripts.status(sub.id)
+    const to = scripts.folder(sub.id)
+    await mkdir(to, { recursive: true })
+    await cp(join(args.from, 'run'), join(to, 'run'))
+    await cp(join(args.from, 'state'), join(to, 'state'), { recursive: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        // A script that never wrote state has no folder to copy; launch makes an empty one.
+        if (error.code !== 'ENOENT') throw error
+      },
+    )
+    await operate({ action: 'resume', id: sub.id })
+    return scripts.status(sub.id)
+  }
   /**
    * The newest event committed before `tx`: an event trigger activated in `tx` handles only later ones. Read from the
    * root's event feed, which every emit appends to in its own commit.
@@ -716,7 +772,7 @@ function backend(host: ExtensionHost) {
       0
     )
   }
-  return { ...schedule, ...scripts, prepare, change, apply, operate, trigger }
+  return { ...schedule, ...scripts, prepare, change, apply, operate, adopt, trigger }
 }
 function input(args: unknown, action: string): Args {
   return { ...(args as Omit<Args, 'action'>), action }
@@ -806,6 +862,8 @@ export default function automations(host: ExtensionHost) {
   const api = backend(host)
   host.implement(AutomationsApi, {
     create: async (args) => (await api.operate({ ...args, action: 'create' })) as Automation,
+    adopt: api.adopt,
+    folder: api.folder,
     delete: async (id) => void (await api.operate({ action: 'delete', id })),
     resume: async (id) => (await api.operate({ action: 'resume', id }), api.status(id)),
     pause: async (id) => (await api.operate({ action: 'pause', id }), api.status(id)),

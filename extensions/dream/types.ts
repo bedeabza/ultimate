@@ -2,7 +2,7 @@ import type { ConversationSummary } from '../../shared/protocol.ts'
 import type { MemoryItem } from '../lineage/refs.ts'
 import type { Todo } from '../todos/refs.ts'
 import type { ModelThinkingLevel } from '@earendil-works/pi-ai'
-import type { CreateArgs, Schedule } from '../automations/refs.ts'
+import type { Automation, CreateArgs, Schedule } from '../automations/refs.ts'
 
 /** Everything Fall asleep carries to a fresh chapter; numeric trigger targets and `#id` subscribers need recreating. */
 export type Seed = {
@@ -24,11 +24,20 @@ export type Seed = {
     model?: { provider: string; modelId: string }
     thinking?: ModelThinkingLevel
   }[]
+  /** Every script automation; only the enabled running ones are carried running. */
   scripts: {
     id: string
     scope?: 'project'
     name: string
     ask: string
+    enabled: boolean
+    state: NonNullable<Automation['script']>['state']
+    once: boolean
+    secrets?: string[]
+    /** The standing agents it wakes, by `@name`; @ultimate's own conversation id became `@ultimate`. */
+    subscribers?: string[]
+    /** A user script's folder in the chapter it left, holding its `run` and `state/`. */
+    folder?: string
     prompt?: string
     agent?: string
     model?: { provider: string; modelId: string }

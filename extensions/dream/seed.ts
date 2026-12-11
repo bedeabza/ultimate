@@ -11,13 +11,21 @@ import type { Todo } from '../todos/refs.ts'
 import { Roots } from '../lineage/api.ts'
 import { Messages } from '../messages/api.ts'
 import type { Automation } from '../automations/types.ts'
+import { AutomationsApi } from '../automations/api.ts'
 import { BuiltInDoc, PauseDoc } from './built-ins.ts'
 import { deliver } from './delivery.ts'
 import type { Prepared } from './refs.ts'
 import type { Seed } from './types.ts'
 
-/** Application and automation receipts on conversation 1; the seed file itself stays on disk. */
-export const SeedState = defineDoc<{ applied?: number; automations: string[] }>({
+/**
+ * Application and automation receipts on conversation 1; the seed file itself stays on disk. `scripts` holds, by the old
+ * id, each script carried running, with the error that kept it from launching.
+ */
+export const SeedState = defineDoc<{
+  applied?: number
+  automations: string[]
+  scripts?: Record<string, { error?: string }>
+}>({
   kind: 'dream.seed',
   checkpointWhen: () => false,
   version: 1,
@@ -34,6 +42,24 @@ export const SeedState = defineDoc<{ applied?: number; automations: string[] }>(
 const carries = (item: Seed['automations'][number]) =>
   (!!item.prompt || !!item.subscribers?.length) && !item.condition?.of.startsWith('#')
 
+/**
+ * Whether a seeded script is carried running: it was enabled and running, and a FIRE still reaches someone (a project
+ * script wakes its manifest's `to`).
+ */
+const runs = (item: Seed['scripts'][number]) =>
+  item.enabled &&
+  item.state === 'running' &&
+  (item.scope === 'project' || !!item.prompt || !!item.subscribers?.length)
+
+/** Why a seeded script was not carried running. */
+function idle(item: Seed['scripts'][number]) {
+  if (item.state === 'done') return 'done: one-shot, ended at its first FIRE'
+  if (item.state === 'stopped' || item.state === 'failed') return item.state
+  if (!item.enabled) return 'paused'
+  if (item.state !== 'running') return item.state
+  return 'nobody to wake in this chapter'
+}
+
 /** Exported conversation documents are resolved at call time, including after a facet reload. */
 async function document<T>(host: ExtensionHost, tx: Tx, kind: string, id = 1): Promise<T> {
   const token = host.doc(kind)
@@ -46,6 +72,7 @@ export async function buildSeed(host: ExtensionHost, prepared: Prepared): Promis
   const signal = new AbortController().signal
   // These ledgers are session-scoped, not exported conversation docs; their list actions read them.
   const automations = (await host.invoke('automations', 'list', null, signal)) as Automation[]
+  const service = host.need(AutomationsApi)
   return host.harness().commit(async (tx) => {
     const roots = (await tx.doc(Roots, ROOT_CONVERSATION_ID)).roots
     // A null prototype: `constructor` and the like are valid memory slugs.
@@ -131,18 +158,35 @@ export async function buildSeed(host: ExtensionHost, prepared: Prepared): Promis
       if (names.has(name)) throw new Error(`Chapter seed needs unique automation names: ${name}`)
       names.add(name)
     }
-    const watchers = automations
-      .filter((item) => item.enabled && item.script)
-      .map(({ id, scope, name, script, prompt, agent, model, thinking }) => ({
-        id,
-        ...(scope ? { scope } : {}),
-        name,
-        ask: script!.ask,
-        ...(prompt ? { prompt } : {}),
-        ...(agent ? { agent } : {}),
-        ...(model ? { model } : {}),
-        ...(thinking ? { thinking } : {}),
-      }))
+    const watchers: Seed['scripts'] = automations
+      .filter((item) => item.script)
+      .map(({ id, scope, name, enabled, script, subscribers, prompt, agent, model, thinking }) => {
+        // As for triggers, a #id does not exist in the new chapter; @ultimate's own does, as `@ultimate`.
+        const named = [
+          ...new Set(
+            subscribers.flatMap((s) =>
+              typeof s === 'string' ? [s] : s === ultimate ? ['@ultimate'] : [],
+            ),
+          ),
+        ]
+        return {
+          id,
+          ...(scope ? { scope } : {}),
+          name,
+          ask: script!.ask,
+          enabled,
+          state: script!.state,
+          once: script!.once,
+          ...(script!.secrets?.length ? { secrets: script!.secrets } : {}),
+          ...(named.length ? { subscribers: named } : {}),
+          // A project script's `run` is committed in the project; a user script's is in this chapter's folder.
+          ...(scope ? {} : { folder: service.folder(id) }),
+          ...(prompt ? { prompt } : {}),
+          ...(agent ? { agent } : {}),
+          ...(model ? { model } : {}),
+          ...(thinking ? { thinking } : {}),
+        }
+      })
     // Materialize document overlays before the transaction releases them.
     return JSON.parse(
       JSON.stringify({
@@ -158,7 +202,7 @@ export async function buildSeed(host: ExtensionHost, prepared: Prepared): Promis
           todos: todos.length,
           questions: questions.length,
           automations: triggers.length,
-          scripts: watchers.length,
+          scripts: watchers.filter(runs).length,
         },
         builtIn: builtIn ? { enabled: builtIn.enabled } : null,
         builtInPause: builtInPause ? { enabled: builtInPause.enabled } : null,
@@ -171,14 +215,24 @@ export async function buildSeed(host: ExtensionHost, prepared: Prepared): Promis
 /** Publish a complete seed atomically in the destination chapter's directory. */
 export const writeSeed = (dir: string, seed: Seed) => writeJson(join(dir, 'seed.json'), seed)
 
-function chapterText(host: ExtensionHost, seed: Seed) {
+function chapterText(host: ExtensionHost, seed: Seed, carried: Record<string, { error?: string }>) {
   const { from } = seed
+  // Every script that does not run here, so none is forgotten: a one-shot that ended, a stopped one, a failed launch.
+  const notRunning = seed.scripts.flatMap((item) => {
+    const label = item.scope === 'project' ? item.id : `${item.id} "${item.name}"`
+    if (!runs(item)) return [`${label} (${idle(item)})`]
+    const error = carried[item.id]?.error
+    return error === undefined ? [] : [`${label} (failed to launch: ${error})`]
+  })
   return [
     `We just woke up in Chapter ${host.chapter.number} · ${host.chapter.name}. Chapter ${from.number} · ${from.name} stays on disk: read it with codemode \`ultimate.entries(id, { chapter: '${from.name}' })\` / \`search\` / \`conversations\`; ids continue across chapters, so \`#123\` sources and links into it still name one conversation; write cross-chapter links as \`${from.name}#123\`.`,
     ...seed.learned.map((line) => `- ${line}`),
     `Carried: ${Object.entries(seed.counts)
       .map(([kind, count]) => `${count} ${kind}`)
       .join(', ')}.`,
+    ...(notRunning.length
+      ? [`Scripts not running: ${notRunning.join(', ')}. Resume or recreate the ones still needed.`]
+      : []),
     '',
     `Before falling asleep, you wrote this handover to yourself (#${seed.continues.conversation} in ${from.name}):`,
     '<handoff>',
@@ -206,6 +260,36 @@ export async function applySeed(host: ExtensionHost) {
     )
     return undefined
   }
+  // Scripts are carried before the chapter's input, which names the ones that failed to launch. Each has a receipt by
+  // its old id; a user script's adoption is keyed, so one whose receipt was lost is not made twice.
+  const service = host.need(AutomationsApi)
+  for (const item of seed.scripts) {
+    if (!runs(item)) continue
+    if ((await harness.snapshot(SeedState, ROOT_CONVERSATION_ID, context))?.scripts?.[item.id])
+      continue
+    let error: string | undefined
+    try {
+      if (item.scope === 'project') {
+        // Discovery made its record, stopped; a resume whose receipt was lost finds it running.
+        const current = await service.status(item.id)
+        if (!current.enabled || current.script?.state !== 'running') await service.resume(item.id)
+      } else {
+        const { id, enabled: _enabled, state: _state, folder, ...args } = item
+        await service.adopt({
+          ...args,
+          from: folder!,
+          key: `seed:${host.chapter.name}:script:${id}`,
+        })
+      }
+    } catch (failure) {
+      // Not carried after all: the chapter's input names it with this error.
+      error = failure instanceof Error ? failure.message : String(failure)
+    }
+    await harness.commit(async (tx) => {
+      const saved = await tx.doc(SeedState, ROOT_CONVERSATION_ID)
+      saved.scripts = { ...saved.scripts, [item.id]: error === undefined ? {} : { error } }
+    }, context)
+  }
   if (state?.applied === undefined) {
     const ultimate = await host.need(SubagentsApi).standing('ultimate', context)
     await harness.commit(async (tx) => {
@@ -224,9 +308,10 @@ export async function applySeed(host: ExtensionHost) {
           owner: 'user' as const,
           text: `Open question (${seed.from.name}${ref}): ${text}`,
         })),
-        // Project manifests are rediscovered by automations onOpen; user scripts need recreating.
+        // Project manifests are rediscovered by automations onOpen; an enabled user script not carried running needs
+        // recreating.
         ...seed.scripts
-          .filter((item) => item.scope !== 'project')
+          .filter((item) => item.scope !== 'project' && item.enabled && !runs(item))
           .map(({ id, name, ask, prompt, agent }) => ({
             owner: 'ultimate' as const,
             text: `Recreate script ${id} (${name}): ${ask}${prompt ? ` · prompt: ${prompt}${agent ? ` (agent ${agent})` : ''}` : ''}`,
@@ -252,7 +337,7 @@ export async function applySeed(host: ExtensionHost) {
           learned: seed.learned,
           carried: seed.counts,
         },
-        content: chapterText(host, seed),
+        content: chapterText(host, seed, receipt.scripts ?? {}),
       })
       receipt.applied = Date.now()
     }, context)

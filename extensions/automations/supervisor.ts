@@ -790,12 +790,11 @@ export function supervisor(
     const state = await host.harness().snapshot(Automations, BACKGROUND_CONTEXT)
     for (const sub of Object.values(state?.automations ?? {})) {
       if (sub.script?.state !== 'running' || !sub.enabled) continue
-      try {
-        await launch(sub.id)
-      } catch (error) {
-        host.notice(`Automation ${sub.id}: ${String(error)}`)
-        await finish(sub.id, undefined, null, undefined, String(error))
-      }
+      // Through apply, one launch per script at a time: a new chapter's seed may resume the same script meanwhile
+      // (#292682). A failed launch has already become an investigating automation there.
+      await apply({ id: sub.id, action: 'resume' }).catch((error: unknown) =>
+        host.notice(`Automation ${sub.id}: ${String(error)}`),
+      )
     }
   }
   return {
@@ -807,6 +806,7 @@ export function supervisor(
     open,
     close,
     runPath,
+    folder,
     discover,
     deliver,
     trusted,

@@ -5,6 +5,14 @@ import type { Automation, AutomationListItem, CreateArgs } from './types.ts'
 export type AutomationsService = {
   /** Create an automation as the tool's create does; `subscribers` stand in for a caller. Commits. */
   create(args: CreateArgs): Promise<Automation>
+  /**
+   * Carry a running user script from another chapter: a record like create's, keyed and with an idle watcher, then
+   * `run` and `state/` copied from that chapter's script folder `from`, then launched. A key that already made a record
+   * returns it as it is. Commits.
+   */
+  adopt(args: CreateArgs & { ask: string; from: string; key: string }): Promise<AutomationListItem>
+  /** The folder of script `id` in this chapter: its `state/`, log and pid, and a user script's `run`. */
+  folder(id: string): string
   /** Delete a record, retiring its scheduler; files and conversations remain. Commits. */
   delete(id: string): Promise<void>
   /** Resume a trigger from its current settings/executable. Commits; call outside transactions. */

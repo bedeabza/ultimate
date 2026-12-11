@@ -1,4 +1,5 @@
-import { join } from 'node:path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import type { JsonValue } from '@earendil-works/chord/json'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { configure, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
@@ -16,13 +17,46 @@ import { Messages } from '../../messages/api.ts'
 import { Todos } from '../../todos/server.ts'
 import { Standing, SubagentsApi } from '../../subagents/api.ts'
 import automations, { actions as automationActions, Automations } from '../../automations/server.ts'
-import type { Automation } from '../../automations/types.ts'
+import type { Automation, Subscriber } from '../../automations/types.ts'
 import type { Seed } from '../types.ts'
 import dream, { Next } from '../server.ts'
 import { applySeed, buildSeed, SeedState, writeSeed } from '../seed.ts'
 import { CloudApi } from '../../cloud/api.ts'
 import type { CloudService, LastBackup } from '../../cloud/api.ts'
 import { temp, until, eventHost } from '../../../test/helpers.ts'
+
+/** A script record as the faked list shows it, beside the real ledger's. */
+type Listed = Omit<Seed['scripts'][number], 'subscribers' | 'folder'> & {
+  subscribers?: Subscriber[]
+}
+
+// Scripts launch through a fake process group: a seed test checks what is launched and never runs a process.
+const spawned = vi.hoisted(() => [] as { program: string; pid: number }[])
+vi.mock('../../../lib/process-group.ts', async (original) => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const { writeFileSync } = await import('node:fs')
+  const actual = await original<typeof import('../../../lib/process-group.ts')>()
+  return {
+    ...actual,
+    spawnGroup: (program: string, _args: string[], options: { pidFile?: string }) => {
+      const pid = 900_000 + spawned.length
+      const child = Object.assign(new EventEmitter(), {
+        pid,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null,
+        signalCode: null,
+      })
+      if (options.pidFile) writeFileSync(options.pidFile, `${pid}\n`)
+      spawned.push({ program, pid })
+      const never = new Promise<never>(() => {})
+      return { child, ended: never, closed: never }
+    },
+    groupAlive: (pid?: number) => spawned.some((item) => item.pid === pid),
+  }
+})
 
 const openedHosts: OpenHost[] = []
 afterEach(async () => {
@@ -39,7 +73,9 @@ async function fixture() {
   })
   let opened: OpenHost
   let opener: () => Promise<void>
-  let scripts: (Seed['scripts'][number] & { enabled: boolean })[] = []
+  let scripts: Listed[] = []
+  let trusted = false
+  const services = new Map<string, unknown>()
   /** A faked `CloudApi`: never the real Worker. */
   let cloud: CloudService | undefined
   const tokens = [...lineageDocs, Messages, Todos, Next]
@@ -53,7 +89,11 @@ async function fixture() {
     return action === 'list'
       ? [
           ...(result as Automation[]),
-          ...scripts.map(({ ask, ...item }) => ({ ...item, script: { ask } })),
+          ...scripts.map(({ ask, state, once, secrets, subscribers, ...item }) => ({
+            ...item,
+            subscribers: subscribers ?? [],
+            script: { ask, state, once, ...(secrets ? { secrets } : {}) },
+          })),
         ]
       : result
   })
@@ -69,10 +109,10 @@ async function fixture() {
     },
     metadata: Metadata,
     ...eventHost(() => opened.harness, 'automations'),
-    implement: () => {},
+    implement: (api: { name: string }, service: unknown) => services.set(api.name, service),
     onRelease: () => {},
     onClose: () => {},
-    projectSetup: async () => ({ decision: false }),
+    projectSetup: async () => ({ decision: trusted }),
     extensions: () => [{ name: 'subagents', enabled: true }],
     doc: (kind: string) =>
       tokens.find((token) => token.definition.kind === kind) ??
@@ -83,18 +123,21 @@ async function fixture() {
     react: () => {},
     notice: () => {},
     want: (api: { name: string }) => (api.name === CloudApi.name ? cloud : undefined),
-    need: () => ({
-      standing: async () =>
-        opened.harness.commit(async (tx) => {
-          const standing = await tx.doc(Standing, ROOT_CONVERSATION_ID)
-          if (!standing.ultimate) {
-            const created = await tx.createConversation({ ownership: { kind: 'ownerless' } })
-            await configure(tx, created.id, {})
-            standing.ultimate = created.id
-          }
-          return standing.ultimate
-        }, context),
-    }),
+    need: (api: { name: string }) =>
+      services.get(api.name) ?? {
+        standing: async () =>
+          opened.harness.commit(async (tx) => {
+            const standing = await tx.doc(Standing, ROOT_CONVERSATION_ID)
+            if (!standing.ultimate) {
+              const created = await tx.createConversation({ ownership: { kind: 'ownerless' } })
+              await configure(tx, created.id, {})
+              standing.ultimate = created.id
+            }
+            return standing.ultimate
+          }, context),
+        // A script's watcher: an idle conversation is all a seed test needs of it.
+        createChild: (tx: Tx) => tx.createConversation({ ownership: { kind: 'ownerless' } }),
+      },
     invoke,
   } as unknown as ExtensionHost
   prepared.registry.install(automations(host))
@@ -120,8 +163,11 @@ async function fixture() {
     get harness() {
       return opened.harness
     },
-    scripts: (items: (Seed['scripts'][number] & { enabled: boolean })[]) => {
+    scripts: (items: Listed[]) => {
       scripts = items
+    },
+    trust: (value: boolean) => {
+      trusted = value
     },
     cloud: (service: CloudService | undefined) => {
       cloud = service
@@ -201,9 +247,25 @@ it('carries the seed into a fresh chapter once, including user memory, the hando
     new AbortController().signal,
   )
   f.scripts([
-    { id: 'A1', name: 'Watch it', ask: 'Watch the build', prompt: 'Summarise', enabled: true },
-    { id: 'build-watch', scope: 'project', name: 'Project watch', ask: 'Watch CI', enabled: true },
-    { id: 'A2', name: 'Stopped', ask: 'Ignore', enabled: false },
+    {
+      id: 'A1',
+      name: 'Watch it',
+      ask: 'Watch the build',
+      prompt: 'Summarise',
+      enabled: true,
+      state: 'writing',
+      once: true,
+    },
+    {
+      id: 'build-watch',
+      scope: 'project',
+      name: 'Project watch',
+      ask: 'Watch CI',
+      enabled: false,
+      state: 'stopped',
+      once: true,
+    },
+    { id: 'A2', name: 'Stopped', ask: 'Ignore', enabled: false, state: 'stopped', once: true },
   ])
   const seed = await buildSeed(f.host, PREPARED)
   expect(seed.counts).toEqual({
@@ -211,7 +273,7 @@ it('carries the seed into a fresh chapter once, including user memory, the hando
     todos: 1,
     questions: 2,
     automations: 1,
-    scripts: 2,
+    scripts: 0,
   })
   expect(seed.memories.constructor).toMatchObject({ line: 'Builds' })
   expect(seed.continues).toEqual({
@@ -279,7 +341,7 @@ it('carries the seed into a fresh chapter once, including user memory, the hando
   expect(JSON.stringify(entry.model)).toContain(PREPARED.handoff)
   expect(JSON.stringify(entry.model)).toContain('continue that work')
   expect(JSON.stringify(entry.model)).toContain(
-    '3 memories, 1 todos, 2 questions, 1 automations, 2 scripts',
+    '3 memories, 1 todos, 2 questions, 1 automations, 0 scripts',
   )
   // Simulate the crash window: creation committed but dream did not record its automation receipt.
   await f.harness.commit(async (tx) => {
@@ -295,7 +357,17 @@ it('carries the seed into a fresh chapter once, including user memory, the hando
     delete records.A1
     ;(await tx.doc(SeedState, ROOT_CONVERSATION_ID)).automations = []
   }, context)
-  f.scripts([{ id: 'daily', scope: 'project', name: 'Daily', ask: 'Watch', enabled: true }])
+  f.scripts([
+    {
+      id: 'daily',
+      scope: 'project',
+      name: 'Daily',
+      ask: 'Watch',
+      enabled: true,
+      state: 'stopped',
+      once: true,
+    },
+  ])
   await applySeed(f.host)
   expect(
     Object.values((await contents()).automations.automations).map((item) => [
@@ -313,6 +385,114 @@ it('carries the seed into a fresh chapter once, including user memory, the hando
   expect(again.seed).toEqual(after.seed)
   expect(again.automations).toEqual(settled.automations)
   expect(await chapterEntries()).toEqual([entry])
+})
+
+it('carries running scripts running into the new chapter and names every script that is not', async () => {
+  const f = await fixture()
+  await f.source()
+  const agents = join(f.home, '.ultimate/agents')
+  await mkdir(agents, { recursive: true })
+  await writeFile(
+    join(agents, 'watcher.md'),
+    '---\nname: watcher\ndescription: Test\ntools: []\n---\nShort.\n',
+  )
+  // The project script's run and manifest are committed in the project.
+  const project = join(f.host.projectRoot, '.ultimate/automations/local-migrate')
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, 'run'), '#!/bin/sh\n', { mode: 0o755 })
+  await writeJson(join(project, 'automation.json'), {
+    name: 'Local migrate',
+    ask: 'Migrate after landing',
+    once: false,
+  })
+  const ultimate = (await f.harness.snapshot(Standing, ROOT_CONVERSATION_ID, context))?.ultimate
+  if (ultimate === undefined) throw new Error('@ultimate has no conversation')
+  f.scripts([
+    {
+      id: 'A3',
+      name: 'Login check',
+      ask: 'Check the login',
+      enabled: true,
+      state: 'running',
+      once: false,
+      // @ultimate's own conversation follows it as `@ultimate`; another #id stays behind.
+      subscribers: [ultimate, 999],
+    },
+    {
+      id: 'A6',
+      name: 'Cloudflare login check',
+      ask: 'Check once',
+      enabled: false,
+      state: 'done',
+      once: true,
+      subscribers: ['@ultimate'],
+    },
+    {
+      id: 'local-migrate',
+      scope: 'project',
+      name: 'Local migrate',
+      ask: 'Migrate after landing',
+      enabled: true,
+      state: 'running',
+      once: false,
+    },
+    {
+      id: 'deploy-watch',
+      scope: 'project',
+      name: 'Deploy watch',
+      ask: 'Watch deploys',
+      enabled: false,
+      state: 'stopped',
+      once: false,
+    },
+  ])
+  const seed = await buildSeed(f.host, PREPARED)
+  f.scripts([])
+  expect(seed.counts.scripts).toBe(2)
+  const old = seed.scripts.find((item) => item.id === 'A3')!
+  expect(old).toMatchObject({ subscribers: ['@ultimate'], folder: expect.any(String) })
+  await mkdir(join(old.folder!, 'state'), { recursive: true })
+  await writeFile(join(old.folder!, 'run'), '#!/bin/sh\necho FIRE\n', { mode: 0o755 })
+  await writeFile(join(old.folder!, 'state', 'seen'), 'cookie')
+  await writeSeed(join(f.home, 'chapters', 'next'), seed)
+  await f.close()
+  await requestChapter(f.home, 'next')
+  f.trust(true)
+  await f.open()
+
+  const records = Object.values((await f.harness.snapshot(Automations, context))!.automations)
+  const login = records.find((item) => item.key === 'seed:next:script:A3')!
+  expect(login).toMatchObject({
+    name: 'Login check',
+    enabled: true,
+    subscribers: ['@ultimate'],
+    script: { ask: 'Check the login', once: false, state: 'running', pid: expect.any(Number) },
+  })
+  const folder = join(f.home, '.ultimate/automations', `${basename(f.home)}@next`, login.id)
+  expect(folder).not.toBe(old.folder)
+  expect(await readFile(join(folder, 'run'), 'utf8')).toBe('#!/bin/sh\necho FIRE\n')
+  expect(await readFile(join(folder, 'state', 'seen'), 'utf8')).toBe('cookie')
+  expect(records.find((item) => item.id === 'local-migrate')).toMatchObject({
+    enabled: true,
+    script: { state: 'running', pid: expect.any(Number) },
+  })
+  expect(spawned.map((item) => item.program)).toEqual([join(folder, 'run'), join(project, 'run')])
+  const todos = (await f.harness.snapshot(Todos, ROOT_CONVERSATION_ID, context))!.items
+  expect(todos.filter((item) => item.text.startsWith('Recreate script'))).toEqual([])
+  const standing = (await f.harness.snapshot(Standing, ROOT_CONVERSATION_ID, context))!.ultimate
+  const chapter = async () =>
+    f.harness.commit(
+      async (tx) =>
+        (await tx.scanEntries({ conversationId: standing }, 100)).items.find(
+          (entry) => entry.kind === 'dream.chapter',
+        ),
+      context,
+    )
+  await until(async () => (await chapter()) !== undefined)
+  const text = JSON.stringify((await chapter())!.model)
+  expect(text).toContain(
+    'Scripts not running: A6 \\"Cloudflare login check\\" (done: one-shot, ended at its first FIRE), deploy-watch (stopped). Resume or recreate the ones still needed.',
+  )
 })
 
 it.each(['on', 'off'] as const)(

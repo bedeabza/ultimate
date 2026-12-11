@@ -82,14 +82,16 @@ Commit shared scripts as:
 `ask` is required; `name` defaults to its first 80 characters, `once` to true, `to` (the standing agent woken on every
 machine) to `@ultimate`. Slugs match `^[a-z][a-z0-9-]*$`, at most 63 characters. Runtime state stays machine-local.
 Discovery runs only in a project chosen as local: a new manifest becomes a stopped record with an idle watcher, never
-starting itself; changed manifests update it; a removed folder or revoked trust forgets it. `delete` forgets the record,
-not the folder. `run` executes from the host checkout; a watcher's repairs edit the committed file, and a branch's
+starting itself; changed manifests update it; a removed folder or revoked trust forgets it. A new chapter's seed
+resumes the ones that were running when the user fell asleep (`extensions/dream/README.md`). `delete` forgets the
+record, not the folder. `run` executes from the host checkout; a watcher's repairs edit the committed file, and a branch's
 edits apply after landing.
 
 ## Service and browser API
 
 `AutomationsApi` (`api.ts`, token `automations`, used with `want`) offers `create(args)` (`subscribers` stand in for a
-caller; `key` makes it safe to retry), `delete`, `resume`, `pause`, `run` and `status`, each returning the record with
+caller; `key` makes it safe to retry), `adopt(args & {from, key})` (a user script carried from another chapter's
+folder `from`, running), `folder(id)`, `delete`, `resume`, `pause`, `run` and `status`, each returning the record with
 `alive`. Mutating methods commit: call them outside transactions, and from a reactor do not await them.
 
 `POST /api/extensions/automations/actions/<operation>` with `{args}` returns `{result}` for every tool operation, plus

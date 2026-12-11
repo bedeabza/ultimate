@@ -63,7 +63,9 @@ made active again (`lib/chapters.ts`).
 `seed.ts` builds a JSON manifest with `buildSeed(host, prepared)` and atomically writes it with
 `writeSeed(chapterDir, seed)` to `seed.json`. It carries the prepared learned lines and handover (`continues`), every
 root's memories (slug collisions keep the newest `updated`; a lost `about-*` memory fails the seed), open to-dos and
-questions, and enabled automations and scripts, with counts. The built-in dream automations are not among them: the
+questions, enabled automations and every script (enabled, state, once, secrets, `@name` subscribers, @ultimate's own
+conversation id as `@ultimate`, and a user script's folder in the old chapter), with counts; `scripts` counts the ones
+carried running. The built-in dream automations are not among them: the
 seed says only whether each was enabled, and the new chapter makes its own. Conversation docs are read through the
 host's exported tokens; both trigger kinds are read through the single automations list action. Enabled schedule
 records keep name, optional prompt, schedule and run profile, but no subscribers: conversation ids do not survive a
@@ -73,13 +75,17 @@ On open, dream applies a chapter's seed in one commit with `dream.seed.applied` 
 their sources, to-dos get fresh ids, questions become user-owned to-dos naming the old chapter and message id, and a
 `dream.deliver` task wakes @ultimate with one `dream.chapter` input (the morning card). Its text names the old
 chapter's read APIs, the three learned lines, the carried counts and the handover, and tells @ultimate to continue
-that work. Reopening does not reapply those documents.
+that work, plus one line naming every script not carried running (done, stopped, failed, paused, or failed to launch
+here). Reopening does not reapply those documents.
 
 Automations are recreated through their create action after the commit, with per-name receipts in `dream.seed`.
 A seed carries at most one enabled automation per name: building rejects duplicates. The destination starts empty;
 before each create, dream checks existing names, so a create committed just before a crash is not repeated when its
-receipt is missing. Project scripts are rediscovered, stopped, from trusted `.ultimate/automations` manifests by
-automations' own open hook; each enabled user script becomes an @ultimate-owned "Recreate script" to-do.
+receipt is missing. Before the morning card, each script that was enabled and running is carried running, with a
+receipt by its old id in `dream.seed` `scripts` (and its launch error, if any): a user script through
+`AutomationsApi.adopt` (keyed `seed:<chapter>:script:<id>`, with its `run` and `state/` copied from the old folder), a
+project script, which automations rediscovers stopped from its trusted manifest, through `resume`. An enabled user
+script not carried running becomes an @ultimate-owned "Recreate script" to-do.
 
 ### Fall asleep and switch
 
