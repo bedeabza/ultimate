@@ -376,7 +376,7 @@ it.concurrent('reads memories with memory; only @ultimate writes them with remem
   const long = { ...add('long'), line: 'l'.repeat(130), body: 'b'.repeat(2050) }
   const refused = run(server, 'remember', { ops: [add('ok'), long, add('Bad_Slug')] }, ultimate)
   await expect(refused).rejects.toThrow(
-    'Op 2 ("long"): line is 130 characters, 10 over the limit of 120; body is 2050 characters, 50 over the limit of 2000.',
+    'Op 2 ("long"): line is 130 characters, 10 over the limit of 120; body is 2050 characters, 50 over the limit of 2000. Then shorten the line',
   )
   await expect(refused).rejects.toThrow('Op 3 ("Bad_Slug"): slug must match')
   await expect(refused).rejects.not.toThrow('bbbbbbbbbb')
@@ -385,7 +385,7 @@ it.concurrent('reads memories with memory; only @ultimate writes them with remem
     /^#1's memory \(2\):\nlint \[fact\] — About lint \(updated \d{4}-\d\d-\d\d\)\npnpm \[fact\]/,
   )
   expect(await run(server, 'memory', { read: 'lint' }, id)).toMatch(
-    /^lint \[fact\] — About lint \(updated [\d-]+\)\nSource: #2\/3\n\nAbout lint, in full\.$/,
+    /^lint \[fact\] — About lint \(updated [\d-]+\)\nSource: #2\/3\nLength: line 10\/120, body 20\/2000 characters\n\nAbout lint, in full\.$/,
   )
   await expect(run(server, 'memory', { read: 'nope' }, id)).rejects.toThrow('no memory nope')
   // The user's forget goes through the same write path.

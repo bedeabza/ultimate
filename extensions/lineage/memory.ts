@@ -90,16 +90,24 @@ function parseOp(value: unknown, index: number): MemoryOp {
     text.length > max
       ? `${field} is ${text.length} characters, ${text.length - max} over the limit of ${max}`
       : undefined
+  const lineOver = typeof line === 'string' ? over('line', line.trim(), LINE_CHARS) : undefined
+  const bodyOver = typeof body === 'string' ? over('body', body.trim(), BODY_CHARS) : undefined
   const limits = [
     MEMORY_SLUG.test(slug)
       ? undefined
       : `slug must match ${MEMORY_SLUG.source} (${slug.length} characters)`,
-    typeof line === 'string' ? over('line', line.trim(), LINE_CHARS) : undefined,
-    typeof body === 'string' ? over('body', body.trim(), BODY_CHARS) : undefined,
+    lineOver,
+    bodyOver,
+  ].filter(Boolean)
+  // Each refusal says what fixes its own field: the misses were bodies just over the limit, rewritten whole on update.
+  const fixes = [
+    lineOver && 'shorten the line to about 100 characters, detail goes in the body',
+    bodyOver &&
+      `rewrite the body to about ${BODY_CHARS - 200} characters (drop what is outdated) or split it across memories`,
   ].filter(Boolean)
   if (limits.length)
     throw new Error(
-      `Op ${index + 1} (${JSON.stringify(slug.slice(0, 60))}): ${limits.join('; ')}. Shorten the line and move detail into the body; split a long body across memories.`,
+      `Op ${index + 1} (${JSON.stringify(slug.slice(0, 60))}): ${limits.join('; ')}.${fixes.length ? ` Then ${fixes.join('; ')}.` : ''}`,
     )
   if (op === 'delete') return { op, slug }
   const fields: { kind?: MemoryItem['kind']; line?: string; body?: string; source?: string } = {}
@@ -239,6 +247,8 @@ export function memoryText(slug: string, item: MemoryItem) {
   return [
     `${slug} [${item.kind}] — ${item.line} (updated ${day(item.updated)})`,
     ...(item.source ? [`Source: ${item.source}`] : []),
+    // Updates rewrite the whole body: knowing how full it is keeps the rewrite under the limit.
+    `Length: line ${item.line.length}/${LINE_CHARS}, body ${item.body.length}/${BODY_CHARS} characters`,
     '',
     item.body,
   ].join('\n')

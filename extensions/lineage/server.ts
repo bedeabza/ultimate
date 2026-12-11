@@ -1618,7 +1618,7 @@ export default function lineageExtension(host: ExtensionHost) {
       defineTool({
         name: 'remember',
         deferred: true,
-        description: `Index line at most ${LINE_CHARS} characters: count them before you send, detail goes in the body. Change a root's project memory in one atomic batch. Limits, checked before anything is written: ${MEMORY_RULES}. One op over a limit refuses the whole batch. Ops are {op:'add', slug, kind: 'decision'|'fact'|'lesson', line, body, source?}, {op:'update', slug, kind?, line?, body?, source?} and {op:'delete', slug}; source is \`#<conversation>/<entry>\`. \`root\` defaults to your tree's root, or outside a tree to the project's only root.`,
+        description: `Limits first: ${MEMORY_RULES}. You cannot count characters exactly, so aim for lines under about 100 and bodies under about ${BODY_CHARS - 200}; an update rewrites the whole body, so shorten a long one instead of adding to it. One op over a limit refuses the whole batch. Changes a root's project memory in one atomic batch. Ops are {op:'add', slug, kind: 'decision'|'fact'|'lesson', line, body, source?}, {op:'update', slug, kind?, line?, body?, source?} and {op:'delete', slug}; source is \`#<conversation>/<entry>\`. \`root\` defaults to your tree's root, or outside a tree to the project's only root.`,
         // The length and slug limits are checked by applyMemoryOps, not the schema: pi-ai's schema error echoes
         // every argument back, a whole 2,000-character body per refusal (ctp #211582); ours names the op, field
         // and how far over it is.
