@@ -55,8 +55,8 @@ export type Message = {
   error?: string
   /** The tool call that sent it: `message`'s own id, or `<script>/<n>` for a nested codemode call. */
   call?: string
-  /** Images forwarded with it: the sender's entry that holds them, attached to the recipient's input on delivery. */
-  images?: { entry: number; count: number }
+  /** Images forwarded with it: the sender's entries that hold them, oldest first (`entry` in messages stored before 11 Dec 2026). */
+  images?: { entries: number[]; count: number } | { entry: number; count: number }
   /** A branch's final answer routed to its starter after it stopped with nothing under way: it awaits the starter. */
   report?: true
   /** A branch's reply to its starter: it awaits the starter's answer, routed down to it. */

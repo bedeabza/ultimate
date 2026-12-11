@@ -19,9 +19,10 @@ conversation as `#123` or `123`, a standing agent as `@name`, or `user`.
   messaging the sender: a reply-enabled message back to a sender whose message you have read and owe becomes that
   answer and ends your run. A message still queued is unread and never owed. `reply: false` is one-way: it wakes the
   recipient and returns nothing.
-- **Images.** `images` forwards images from the sender's own conversation: `'latest'` takes the newest entry with
-  images (a pasted input or a screenshot tool result), a number names that entry. At most `maxImages`, each at most
-  `maxImageBytes`. `branch` takes `images` for its first message too.
+- **Images.** `images` forwards images from the sender's own conversation: `'latest'` takes every entry with images in
+  the current turn (a pasted input, screenshot tool results), newest first up to `maxImages`; a number names one
+  entry. Each image at most `maxImageBytes`. The tool result says how many went and which of the turn's entries did
+  not fit. `branch` takes `images` for its first message too.
 
 ### Waking upward: notes and reports
 

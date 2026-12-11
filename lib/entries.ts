@@ -18,21 +18,31 @@ export function imagesOf(entry: EntryRecord | undefined) {
 }
 
 /**
- * `images: "latest"`: the newest entry with images in this turn, the conversation's newest input and the tool results
- * after it. Never an older turn's: an image-less request must not carry an unrelated screenshot from earlier.
+ * The entries a message's forwarded images are in, oldest first. Messages and deliveries stored before `latest` took
+ * the whole turn (ctp #283759, 11 Dec 2026) name one `entry`; they age out of the message log and its delivery tasks.
  */
-export async function latestImagesEntry(tx: Tx, conversationId: ConversationId) {
-  const none = new Error(
-    'images: "latest" found no images in this turn (your current input and the tool results since); pass an entry id to forward an older one',
-  )
+export const imageEntries = <Id extends number>(
+  images: { entries: Id[]; count: number } | { entry: Id; count: number },
+) => ('entries' in images ? images.entries : [images.entry])
+
+/**
+ * `images: "latest"`: every entry with images in this turn, the conversation's newest input and the tool results after
+ * it, newest first. Never an older turn's: an image-less request must not carry an unrelated screenshot from earlier.
+ */
+export async function turnImageEntries(tx: Tx, conversationId: ConversationId) {
+  const found: EntryRecord[] = []
   let cursor: Parameters<Tx['scanEntries']>[2]
-  do {
+  scan: do {
     const page = await tx.scanEntries({ conversationId }, 200, cursor)
     for (const entry of page.items) {
-      if (imagesOf(entry).length) return entry
-      if (isInput(entry)) throw none
+      if (imagesOf(entry).length) found.push(entry)
+      if (isInput(entry)) break scan
     }
     cursor = page.next
   } while (cursor !== undefined)
-  throw none
+  if (!found.length)
+    throw new Error(
+      'images: "latest" found no images in this turn (your current input and the tool results since); pass an entry id to forward an older one',
+    )
+  return found
 }

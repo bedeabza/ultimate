@@ -57,7 +57,7 @@ import {
   sentStatus,
 } from './data.tsx'
 import { cacheBusts } from '../../lib/context-usage.ts'
-import { imagesOf } from '../../lib/entries.ts'
+import { imageEntries, imagesOf } from '../../lib/entries.ts'
 import { callerOf } from './caller.ts'
 import { MessagesDoc } from './refs.ts'
 import type { Message, Remote } from './refs.ts'
@@ -261,7 +261,9 @@ export function Bubble({
         className="mt-3 overflow-hidden rounded-lg border border-border/70 bg-card/60 empty:hidden [&>:first-child]:border-t-0"
         data-ui="message-card-body"
       >
-        {message?.images && <MessageImages conversation={from} entry={message.images.entry} />}
+        {message?.images && (
+          <MessageImages conversation={from} entries={imageEntries(message.images)} />
+        )}
         {children}
         {answer && <AttachedAnswer answer={answer} question={message!} />}
         {(shown || message?.error) && (
@@ -749,25 +751,35 @@ const imageCount = (count: number) => `${count} image${count === 1 ? '' : 's'}`
 const InputImages = ({ entry }: { entry: EntryRecord }) => <Thumbnails images={imagesOf(entry)} />
 
 /**
- * The images a message to you carries: they stay in the sender's entry `entry` (a screenshot, a pasted input), read from
- * the loaded transcript or else fetched from its stored history.
+ * The images a message to you carries: they stay in the sender's entries (screenshots, a pasted input), read from the
+ * loaded transcript or else fetched from its stored history.
  */
-function MessageImages({ conversation, entry }: { conversation: number; entry: number }) {
-  const loaded = useTranscript().find(
-    (item) => item.conversationId === conversation && item.id === entry,
-  )
-  const [fetched, setFetched] = useState<EntryRecord>()
+function MessageImages({ conversation, entries }: { conversation: number; entries: number[] }) {
+  const transcript = useTranscript()
+  const loaded = (id: number) =>
+    transcript.find((item) => item.conversationId === conversation && item.id === id)
+  const missing = entries.filter((id) => !loaded(id)).join(',')
+  const [fetched, setFetched] = useState<EntryRecord[]>([])
   useEffect(() => {
-    if (loaded) return undefined
+    if (!missing) return undefined
     const controller = new AbortController()
-    api.history(conversation, entry + 1, controller.signal, entry).then(
-      (page) => setFetched(page.entries.find((item) => item.id === entry)),
-      // Without its entry the message still reads; only the thumbnails are missing.
+    Promise.all(
+      missing.split(',').map(async (id) => {
+        const entry = Number(id)
+        const page = await api.history(conversation, entry + 1, controller.signal, entry)
+        return page.entries.filter((item) => item.id === entry)
+      }),
+    ).then(
+      (pages) => setFetched(pages.flat()),
+      // Without its entries the message still reads; only the thumbnails are missing.
       () => undefined,
     )
     return () => controller.abort()
-  }, [conversation, entry, loaded])
-  return <Thumbnails images={imagesOf(loaded ?? fetched)} />
+  }, [conversation, missing])
+  const images = entries.flatMap((id) =>
+    imagesOf(loaded(id) ?? fetched.find((item) => item.id === id)),
+  )
+  return <Thumbnails images={images} />
 }
 
 function Thumbnails({ images }: { images: readonly { data: string; mimeType: string }[] }) {

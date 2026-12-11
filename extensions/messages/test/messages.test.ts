@@ -37,6 +37,8 @@ import type { ActionContext } from '../../../server/actions.ts'
 import { Metadata } from '../../../server/metadata.ts'
 import { emit } from '../../../server/events.ts'
 import messagesExtension, { actions } from '../server.ts'
+import { resolveImages } from '../images.ts'
+import { imageEntries, turnImageEntries } from '../../../lib/entries.ts'
 import pauseExtension, { actions as pauseActions } from '../../pause/server.ts'
 import { Messages, MessageSent } from '../api.ts'
 import { send as sendMessage } from '../send.ts'
@@ -529,7 +531,9 @@ it('turns a message to a sender it owes an answer into that answer, once, with i
   expect(reply.data).toMatchObject({ id: answer.id, re: asked.id, text: 'Ready', images: 2 })
   expect(imagesIn(reply)).toEqual([png(0), png(1)])
   // The tool result ends the run: no final answer restates it, and delivery sends nothing more.
-  expect((await toolResults(f)).at(-1)).toContain(`Sent as your answer to message ${asked.id}.`)
+  expect((await toolResults(f)).at(-1)).toContain(
+    `Sent as your answer to message ${asked.id} with 2 images.`,
+  )
   const view = await f.recipient.context(context)
   expect(view.entries.at(-1)?.kind).toBe('pi.tool-result')
   expect(f.observed.filter((t) => t.startsWith('Reply from'))).toHaveLength(1)
@@ -1221,7 +1225,7 @@ it('forwards images from the sender to a message recipient, by latest in this tu
   // `latest` is refused, and only an id forwards the older images.
   await f.send(to, 'Again', { images: 'latest' })
   expect(f.observed.join('\n')).toContain('found no images in this turn')
-  await f.send(to, 'By id', { images: first.images!.entry })
+  await f.send(to, 'By id', { images: imageEntries(first.images!)[0] })
   await until(async () => (await f.log())!.messages.filter((m) => m.images).length === 2)
   const messages = (await f.log())!.messages
   expect(messages.map((m) => m.text)).not.toContain('Again')
@@ -1251,8 +1255,38 @@ it("lets @ultimate's message to the user carry its images", async () => {
     1,
   )
   expect((await f.log())!.messages).toMatchObject([
-    { from: 1, to: 'user', text: 'Look', images: { entry: shot, count: 1 } },
+    { from: 1, to: 'user', text: 'Look', images: { entries: [shot], count: 1 } },
   ])
+})
+it('takes every image of the turn as latest, newest first up to the limit (ctp #283759: 1 of 4 boards went)', async () => {
+  const f = await fixture()
+  const input = await submitWithImages(f, 'plain', 1)
+  const shots: number[] = []
+  for (const n of [1, 2])
+    shots.push(
+      await f.opened.harness.commit(
+        async (tx) =>
+          (
+            await tx.appendEntry(ROOT_CONVERSATION_ID, {
+              kind: 'test.entry',
+              model: result([png(n), png(n + 10)]),
+            } as never)
+          ).id,
+        context,
+      ),
+    )
+  // Four images fit: both screenshots go, oldest first, and the input's image is left for another message.
+  expect(
+    await f.opened.harness.commit(
+      (tx) => resolveImages(tx, ROOT_CONVERSATION_ID, 'latest'),
+      context,
+    ),
+  ).toEqual({ entries: shots, count: 4 })
+  expect(
+    (await f.opened.harness.commit((tx) => turnImageEntries(tx, ROOT_CONVERSATION_ID), context))
+      .map((entry) => entry.id)
+      .filter((id) => id < shots[0]),
+  ).toEqual([input])
 })
 const result = (images: object[]) => [
   {
@@ -1281,7 +1315,7 @@ it("forwards tool-result images by id, not an earlier turn's as latest, and chec
   // The reply reaches the sender before the next send, so it does not steer into that send's run.
   await until(async () => (await f.log())?.messages[1]?.state === 'delivered')
   const message = (await f.log())!.messages[0]
-  expect(message.images).toEqual({ entry: shot, count: 1 })
+  expect(message.images).toEqual({ entries: [shot], count: 1 })
   expect(imagesIn(await placed(f, f.recipient.id, message.id))).toEqual([png(7)])
   const big = 'A'.repeat(Math.ceil(((2 * 1024 * 1024 + 3) / 3) * 4))
   const oversized = await write(result([{ type: 'image', mimeType: 'image/png', data: big }]))

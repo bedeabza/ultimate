@@ -26,8 +26,11 @@ export type Message = {
   error?: string
   /** The tool call that sent it: `message`'s or `branch`'s own id, `<script>/<n>` for a nested codemode call. */
   call?: string
-  /** Images forwarded with it: the sender's entry that holds them, attached to the recipient's input on delivery. */
-  images?: { entry: EntryId; count: number }
+  /**
+   * Images forwarded with it: the sender's entries that hold them, oldest first, attached to the recipient's input on
+   * delivery. Messages stored before 11 Dec 2026 name one `entry`; read both with `imageEntries` (lib/entries.ts).
+   */
+  images?: { entries: EntryId[]; count: number } | { entry: EntryId; count: number }
   /** A branch's final answer routed to its starter after it stopped with nothing under way: it awaits the starter. */
   report?: true
   /** A branch's reply to its starter: it awaits the starter's answer, routed down to it. */

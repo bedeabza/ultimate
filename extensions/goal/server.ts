@@ -17,7 +17,7 @@ import type { ConversationId, EntryId, Tx } from '@earendil-works/pi-durable'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { actingAs } from '../../lib/acting-as.ts'
 import { implementAction } from '../../lib/actions.ts'
-import { imagesOf, latestImagesEntry } from '../../lib/entries.ts'
+import { imagesOf, turnImageEntries } from '../../lib/entries.ts'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { AutomationsApi } from '../automations/api.ts'
 import { Standing } from '../subagents/api.ts'
@@ -121,7 +121,7 @@ async function imagesEntry(tx: Tx, id: ConversationId, ref: 'latest' | number) {
       throw new Error(`images: entry ${ref} in your conversation has no images`)
     return ref
   }
-  return (await latestImagesEntry(tx, id)).id as number
+  return (await turnImageEntries(tx, id))[0].id as number
 }
 
 type ToolArgs = {

@@ -19,7 +19,7 @@ import { Standing, SubagentsApi } from '../subagents/api.ts'
 import { locate, postAction } from '../../lib/remote.ts'
 import { Messages } from './api.ts'
 import type { Message } from './api.ts'
-import { imagesOf } from '../../lib/entries.ts'
+import { imageEntries, imagesOf } from '../../lib/entries.ts'
 import { append, terminal } from './log.ts'
 import { remoteLabel, servesLine } from './addresses.ts'
 
@@ -34,6 +34,19 @@ export function delivery(host: ExtensionHost) {
     if ((await service.residents(ctx)).some((agent) => agent.name === name))
       await service.standing(name, ctx)
   }
+  /** The images message `m` forwards, read from the sender's entries in order. */
+  const forwarded = async (m: Message, ctx: Context) =>
+    m.images
+      ? host
+          .harness()
+          .commit(
+            async (tx) =>
+              (await Promise.all(imageEntries(m.images!).map((id) => tx.entry(id)))).flatMap(
+                imagesOf,
+              ),
+            ctx,
+          )
+      : []
   return defineTask<
     {
       message: Message
@@ -67,9 +80,7 @@ export function delivery(host: ExtensionHost) {
         const recipient = await host.harness().conversation(m.to as ConversationId, ctx)
         if (!recipient) throw new Error(`Unknown conversation #${m.to}`)
         // Entries never change, so a replayed delivery attaches the same images.
-        const images = m.images
-          ? imagesOf(await host.harness().commit((tx) => tx.entry(m.images!.entry), ctx))
-          : []
+        const images = await forwarded(m, ctx)
         const entry = {
           kind: 'board.message',
           data: {
@@ -285,9 +296,7 @@ export function delivery(host: ExtensionHost) {
           await refresh(m.to, ctx)
           const sender = await runtime.conversation(m.to as ConversationId, ctx)
           // Entries never change, so a replayed reply attaches the same images.
-          const images = m.images
-            ? imagesOf(await host.harness().commit((tx) => tx.entry(m.images!.entry), ctx))
-            : []
+          const images = await forwarded(m, ctx)
           const entry = {
             kind: 'board.reply',
             data: {

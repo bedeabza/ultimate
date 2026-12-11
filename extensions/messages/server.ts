@@ -19,11 +19,12 @@ import { Messages, MessagesApi } from './api.ts'
 import { gist, openQuestion, openQuestionsNote, questionsParameter } from './questions.ts'
 import { callerOf } from './caller.ts'
 import { CallerAction, SettleAction } from './refs.ts'
+import { imageEntries, turnImageEntries } from '../../lib/entries.ts'
 import type { Via } from './refs.ts'
 import { implementAction } from '../../lib/actions.ts'
 import { isOwed } from '../../lib/message-state.ts'
 import { actingAs } from '../../lib/acting-as.ts'
-import { imagesParameter, SCAN_PAGE } from './images.ts'
+import { imagesParameter, imagesSent, SCAN_PAGE } from './images.ts'
 import { parentOf, Started, starterOf } from './addresses.ts'
 import { delivery } from './delivery.ts'
 import { notice } from './notice.ts'
@@ -292,6 +293,21 @@ export default function messages(host: ExtensionHost) {
             .snapshot(Messages, ROOT_CONVERSATION_ID, ctx))!.messages.find(
             (message) => message.id === id,
           )
+          const withImages = sent?.images
+            ? imagesSent(
+                sent.images.count,
+                // The turn's older image entries that did not fit, read again: entries never change.
+                input.images === 'latest'
+                  ? (
+                      await host
+                        .harness()
+                        .commit((tx) => turnImageEntries(tx, api.conversationId), ctx)
+                    )
+                      .map((entry) => entry.id as number)
+                      .filter((entry) => entry < Math.min(...imageEntries(sent.images!)))
+                  : [],
+              )
+            : ''
           // It answered a message the recipient is waiting on: the answer is given, so the run ends here. A message to
           // the user answers theirs too, but shows as their message below; the check after it ends the run.
           if (sent?.re !== undefined && sent.to !== 'user')
@@ -299,7 +315,7 @@ export default function messages(host: ExtensionHost) {
               output: [
                 {
                   type: 'text',
-                  text: `Sent as your answer to message ${sent.re}.`,
+                  text: `Sent as your answer to message ${sent.re}${withImages}.`,
                 },
               ],
               control: { terminate: true as const },
@@ -317,7 +333,7 @@ export default function messages(host: ExtensionHost) {
               )
           }
           if (input.to !== 'user')
-            return { output: [{ type: 'text', text: `Message ${id} sent.` }] }
+            return { output: [{ type: 'text', text: `Message ${id} sent${withImages}.` }] }
           // The message is @ultimate's answer: the run ends here instead of restating it, unless a reply it has read
           // is owed, or a branch's report or reply that woke this run still waits on its final answer (`board.route`
           // routes it down). One still queued gets its own turn. Pi ends the run only when every call of the tool round
@@ -354,12 +370,12 @@ export default function messages(host: ExtensionHost) {
               output: [
                 {
                   type: 'text',
-                  text: `Message ${id} sent. ${waiting.map((b) => `#${b}`).join(' and ')} still waits on your answer: your final answer goes to it, so give it now.`,
+                  text: `Message ${id} sent${withImages}. ${waiting.map((b) => `#${b}`).join(' and ')} still waits on your answer: your final answer goes to it, so give it now.`,
                 },
               ],
             }
           return {
-            output: [{ type: 'text', text: `Message ${id} sent.` }],
+            output: [{ type: 'text', text: `Message ${id} sent${withImages}.` }],
             ...(owed ? {} : { control: { terminate: true as const } }),
           }
         },
