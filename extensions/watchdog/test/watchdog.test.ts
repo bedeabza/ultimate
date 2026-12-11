@@ -73,6 +73,7 @@ async function fixture(
     promise: Promise<void>
     before?: boolean
   },
+  resolves?: (name: string) => Promise<boolean>,
 ) {
   let now = 1_000_000
   const registry = createRegistry()
@@ -108,7 +109,7 @@ async function fixture(
     need: (api: { name: string }) =>
       api.name === 'conversations' ? { concludedIn } : { doc: Workspaces },
   } as unknown as ExtensionHost
-  const original = watchdog(host)
+  const original = watchdog(host, resolves)
   const backend = {
     ...original,
     tasks: original.tasks!.map((registered) => {
@@ -492,6 +493,38 @@ it.each([false, true])('waits 60 s, retries once; retry failure: %s', async (ret
   await f.harness.waitForIdle(context)
   expect(seen).toHaveLength(2)
   expect(await f.entries()).toHaveLength(retryFails ? 1 : 0)
+})
+
+it('holds the retry of a failed name lookup until the name resolves (ctp #289385: retries right after wake)', async () => {
+  const seen: string[] = []
+  let online = false
+  const looked: string[] = []
+  const f = await fixture(
+    (transcript) => {
+      const text = inputText(transcript)
+      if (text === 'fail' || text.startsWith('Your previous run')) seen.push(text)
+      return text === 'fail'
+        ? error('Connection error.: getaddrinfo ENOTFOUND api.example.com')
+        : fauxAssistantMessage('recovered')
+    },
+    true,
+    undefined,
+    async (name) => (looked.push(name), online),
+  )
+  const branch = await f.conversation('Woke up offline')
+  await (await f.submit(branch, 'fail')).wait(context)
+  await f.sleeping()
+  f.advance(60_000)
+  await until(async () => looked.length === 1)
+  await f.harness.waitForIdle(context)
+  expect(seen).toEqual(['fail'])
+  expect(looked).toEqual(['api.example.com'])
+  online = true
+  f.advance(15_000)
+  await until(async () => seen.length === 2)
+  expect(looked).toHaveLength(2)
+  await f.harness.waitForIdle(context)
+  expect(await f.entries()).toHaveLength(0)
 })
 
 it.each(['retry', 'report'] as const)(

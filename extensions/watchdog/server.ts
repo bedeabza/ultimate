@@ -21,6 +21,7 @@ import type {
   TaskRecord,
   Tx,
 } from '@earendil-works/pi-durable'
+import { lookup } from 'node:dns/promises'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { rateLimited } from '../../lib/rate-limit.ts'
 import { Messages } from '../messages/api.ts'
@@ -32,6 +33,21 @@ import type { Failure } from './refs.ts'
 
 /** How long after a temporary failure its one retry starts. */
 const RETRY_AFTER = 60_000
+/**
+ * A provider whose name did not resolve: its retry waits until it does, checking every `NETWORK_POLL`, for at most
+ * `NETWORK_WAIT` after the failure. Right after the machine wakes, scheduled fires ran before DNS was back, and the
+ * 60 s retry hit ENOTFOUND again (ctp #289385: four outages, one email loop lost).
+ */
+export const NETWORK_WAIT = 10 * 60_000
+export const NETWORK_POLL = 15_000
+/** The host name a failed lookup in `error` names, as Node's `getaddrinfo ENOTFOUND api.example.com`. */
+export const unresolvedHost = (error: string) =>
+  /getaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)/.exec(error)?.[1]
+const resolvesByDns = (name: string) =>
+  lookup(name).then(
+    () => true,
+    () => false,
+  )
 /** Reported failures kept for `failures()`; older ones drop off. */
 export const FAILURE_LIMIT = 20
 
@@ -229,7 +245,7 @@ async function details(tx: Tx, metadata: ExtensionHost['metadata'], task: Genera
   return { upper, lower, step, assistant, title }
 }
 
-export default function watchdog(host: ExtensionHost) {
+export default function watchdog(host: ExtensionHost, resolves = resolvesByDns) {
   const Watchdog = defineTask<
     Failure & { failedTask: number; recipient: ConversationId; temporary: boolean; until: number },
     { phase: 'wait' } | { phase: 'retry' } | { phase: 'report' },
@@ -242,6 +258,13 @@ export default function watchdog(host: ExtensionHost) {
       wait: (task, runtime, ctx) => runtime.sleepUntil(task.input.until, { phase: 'retry' }, ctx),
       retry: async (task, runtime, ctx) => {
         const { conversation, failedTask, error } = task.input
+        const offline = unresolvedHost(error)
+        if (
+          offline &&
+          runtime.now() < task.input.until - RETRY_AFTER + NETWORK_WAIT &&
+          !(await resolves(offline))
+        )
+          return runtime.sleepUntil(runtime.now() + NETWORK_POLL, { phase: 'retry' }, ctx)
         const child = (await runtime.conversation(conversation as ConversationId, ctx))!
         // A replay after submit must finish, not mistake its own retry for someone else's recovery.
         let submitted = false
