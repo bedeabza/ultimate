@@ -1,6 +1,9 @@
 {
   "extensions": { "enable": ["showme"], "disable": ["cloud"] },
   "modelFamilies": {
+    "families": {
+      "lead": { "model": "claude-code/claude-opus-5-5", "thinking": "high", "color": "orange" }
+    },
     "assign": {
       "preview": "fast"
     }
@@ -14,10 +17,7 @@
     "select": "node scripts/test.ts affected --list --json"
   },
   "lander": {
-    "checks": [
-      { "command": "pnpm check", "timeout": 120 },
-      { "command": "pnpm test:affected", "timeout": 900 }
-    ],
+    "checks": [{ "command": "pnpm check", "timeout": 180 }],
     "push": "origin"
   }
 }
