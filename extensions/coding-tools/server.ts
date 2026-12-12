@@ -18,7 +18,10 @@ import {
   type ToolPark,
   type ToolRegistration,
   wrapTool,
+  hook,
+  GenerationTask,
 } from '@earendil-works/pi-durable'
+import { fitImages, type FittedImages } from './fit-images.ts'
 import {
   type BashExecution,
   createBashTool,
@@ -597,9 +600,18 @@ export default function codingTools(
       }
     },
   })
+  const fittedImages: FittedImages = new Map()
   return defineExtension({
     name: 'coding-tools',
     tasks: [StopBackground],
+    hooks: [
+      hook(GenerationTask, {
+        beforeRequest: async (request) => {
+          const messages = await fitImages(request.messages, host.images, fittedImages)
+          return messages && { messages }
+        },
+      }),
+    ],
     tools: [
       refusingSecretReads(createReadTool({ images: host.images }), host.userHome, hints.read),
       { ...advisedWrite, callers: ['model'] },

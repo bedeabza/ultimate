@@ -5,7 +5,8 @@ import { crc32, deflateSync } from 'node:zlib'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node'
 import { createRegistry, Harness, MemoryStorage } from '@earendil-works/pi-durable'
-import type { ToolExecutionApi } from '@earendil-works/pi-durable'
+import type { GenerationHooks, HookApi, ToolExecutionApi } from '@earendil-works/pi-durable'
+import type { Message, ToolResultMessage } from '@earendil-works/pi-ai'
 import { createModels } from '@earendil-works/pi-ai/models'
 import {
   fauxAssistantMessage,
@@ -126,6 +127,33 @@ it('reads a file that a parallel edit is writing only once the edit is done', as
   release()
   await edit
   expect(JSON.stringify((await read).output)).toContain('line 1500')
+})
+
+it('fits a stored 4000x3000 image to 1600 px before each model request', async () => {
+  const { hooks } = codingTools({
+    ...inertHost,
+    images: await createNodePhotonImages({ worker: false }),
+    emit: vi.fn<ExtensionHost['emit']>() as ExtensionHost['emit'],
+  })
+  const { beforeRequest } = hooks![0].handlers as Pick<GenerationHooks, 'beforeRequest'>
+  const image = { type: 'image', data: png(4000, 3000).toString('base64'), mimeType: 'image/png' }
+  const messages = [
+    { role: 'user', content: 'read the emails', timestamp: 0 },
+    {
+      role: 'toolResult',
+      toolCallId: 'call',
+      toolName: 'mcp',
+      content: [{ type: 'text', text: 'attachment' }, image],
+      isError: false,
+      timestamp: 0,
+    },
+  ] as Message[]
+  const result = await beforeRequest({ messages }, {} as HookApi, context)
+  const [text, fitted] = (result!.messages[1] as ToolResultMessage).content
+  expect(text).toEqual({ type: 'text', text: 'attachment' })
+  if (fitted.type !== 'image') throw new Error('Expected the image to stay')
+  const bytes = Buffer.from(fitted.data, 'base64')
+  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1600, 1200])
 })
 
 it('reads an image past the 2000 px limit shrunk to fit, keeping its aspect ratio', async () => {
