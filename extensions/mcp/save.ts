@@ -1,0 +1,78 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { basename, join } from 'node:path'
+import { toLlmContent } from '@earendil-works/pi-mcp'
+import type { CallToolResult, LlmContent } from '@earendil-works/pi-mcp'
+import { errnoCode } from '../../lib/errors.shared.ts'
+
+async function saveFile(dir: string, name: string, bytes: Uint8Array) {
+  await mkdir(dir, { recursive: true })
+  const safe =
+    basename(name)
+      .replace(/[^\w.-]+/g, '_')
+      .replace(/^\.+/, '') || 'file'
+  const dot = safe.lastIndexOf('.')
+  const [stem, extension] = dot > 0 ? [safe.slice(0, dot), safe.slice(dot)] : [safe, '']
+  for (let n = 0; ; n++) {
+    const path = join(dir, n ? `${stem}-${n}${extension}` : safe)
+    try {
+      await writeFile(path, bytes, { flag: 'wx' })
+      return path
+    } catch (error) {
+      if (errnoCode(error) !== 'EEXIST') throw error
+    }
+  }
+}
+
+const extensionOf = (mimeType: string) =>
+  ({ 'image/jpeg': '.jpg', 'image/svg+xml': '.svg' })[mimeType] ??
+  `.${mimeType.split('/')[1]?.replace(/\W/g, '') || 'bin'}`
+
+async function download(dir: string, uri: string, name: string, signal?: AbortSignal) {
+  const url = new URL(uri)
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    throw new Error('only http(s) links are downloaded; read it with the server’s own tools')
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`)
+  return saveFile(dir, name || basename(url.pathname) || 'download', await response.bytes())
+}
+
+export async function savedContent(
+  result: Pick<CallToolResult, 'content' | 'structuredContent'>,
+  dir: string,
+  signal?: AbortSignal,
+): Promise<LlmContent[]> {
+  const output: LlmContent[] = []
+  const saved = (path: string, what: string) =>
+    output.push({ type: 'text', text: `Saved ${path} (${what})` })
+  let images = 0
+  for (const block of result.content) {
+    if (block.type === 'image' || block.type === 'audio')
+      saved(
+        await saveFile(
+          dir,
+          `${block.type}-${++images}${extensionOf(block.mimeType)}`,
+          Uint8Array.fromBase64(block.data),
+        ),
+        block.mimeType,
+      )
+    else if (block.type === 'resource' && 'blob' in block.resource) {
+      const { uri, blob, mimeType } = block.resource
+      saved(
+        await saveFile(dir, basename(new URL(uri).pathname), Uint8Array.fromBase64(blob)),
+        `${uri}${mimeType ? `, ${mimeType}` : ''}`,
+      )
+    } else if (block.type === 'resource_link') {
+      const label = `${block.uri}${block.name ? `, ${block.name}` : ''}`
+      try {
+        saved(await download(dir, block.uri, block.name, signal), label)
+      } catch (error) {
+        output.push({
+          type: 'text',
+          text: `Resource link ${label} not saved: ${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+    } else output.push(...toLlmContent({ content: [block] }))
+  }
+  if (!result.content.length) output.push(...toLlmContent(result))
+  return output
+}

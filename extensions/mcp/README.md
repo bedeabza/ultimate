@@ -21,14 +21,33 @@ Connects the MCP servers in `mcpServers` and lets agents use their tools through
 ```
 
 - **stdio:** `command`, optional `args`, `env` and `cwd` (default: the project root). The server inherits Ultimate's environment plus `env`.
-- **Streamable HTTP:** `url` and optional `headers`. The legacy SSE transport is not supported.
+- **Streamable HTTP:** `url` and optional `headers` and `oauth`. The legacy SSE transport is not supported.
 - **Secrets:** `${NAME}` in `args`, `env`, `url` or `headers` is replaced by the secret `NAME` from the Secrets panel (⌘K → Secrets). Never write a token inline. Each such name is declared as a secret, so the Secrets panel lists it, set or missing, with the servers using it. A missing secret fails that server with its name and an Add button; saving it there connects the server again.
 - **Precedence:** user and project servers merge by name; a project entry replaces a user entry of the same name. Project servers run commands, so they load only once the project's setup is trusted (`host.projectSettings()` is empty before).
 - `"disabled": true` leaves a server out.
 
-Saving either settings file reconnects every server. OAuth is not supported yet: a server behind OAuth needs a token or service credentials in headers.
+Saving either settings file reconnects every server.
+
+## Sign-in
+
+An HTTP server without an `Authorization` header signs in with OAuth when it answers 401, through pi-mcp's OAuth client
+(`oauth.ts`): discovery, dynamic client registration and PKCE. The server shows `signin` in the chip's popover with a
+**Sign in** button, which opens the authorization page in a new tab; the browser comes back to a loopback callback
+(`http://127.0.0.1:<port>/callback`, the port kept once a client is registered), and the server connects. So the
+sign-in works only with a browser on the machine running Ultimate. `oauth` takes pi-mcp's client settings for servers
+that do not support dynamic registration (`clientId`, `clientSecret`, `callbackPort`, `callbackUrl`, `scope`).
+
+Registration, tokens and the PKCE verifier live in `~/.ultimate/mcp/oauth/<server>.json` (mode 0600), bound to the
+server's URL, and never enter prompts, traces or the UI. Connections send the stored access token and refresh it when it
+expires or after a 401; instances sharing the user home refresh one at a time under a lock beside that file. A call while
+sign-in is needed fails with a hint to ask the user to sign in, and a 401 mid-session puts the server back to `signin`.
 
 ## Tool
+
+Every result starts with a banner naming its server and saying its content is data, not instructions, and the `mcp`
+prompt section says the same: an email, an issue or a web page can carry prompt injection. With `save`, a directory
+relative to the caller's cwd, a call writes its images, audio, binary resources and http(s) resource links (downloaded)
+there and returns only their paths, so attachments stay out of the context.
 
 `mcp {server}` lists a server's tools with their input schemas; when they would not fit in one tool result (50 KB or 2000 lines), it lists only the names and says to pass `match`. `mcp {server, match}` lists only the tools whose names match that regex (case-insensitive; a leading `(?i)` is ignored). `mcp {server, tool, args}` calls one and returns its text and images. A result the server marks as an error comes back as a tool error. An error the server raises for bad arguments carries the tool's input schema. A failed call to a tool the server does not list (a guessed name, a gateway backend's included) lists the server's tools again and carries their names: those sharing the guess's prefix (`gws_` for `gws_docs_get`), most shared words first, at most 30, with the `match` that lists the rest. The tool's description names the configured servers, so the prompt changes only when the configuration does, however many tools they have. In codemode, `tools.mcp(...)` runs many calls and filters their results.
 
@@ -44,4 +63,5 @@ Servers connect when the server opens, each on its own: a failing one never bloc
 
 The status line's `mcp 2/3` chip counts connected out of configured servers, turns red while one failed, and is hidden when none is configured. Its popover lists each server with its transport, source, state or tool count, the error and the next retry, and a reconnect button. The Extensions panel's `mcp` row lists the same servers when opened.
 
-Actions: `status` → every server's state; `reconnect {name}` → connects one again and returns the states.
+Actions: `status` → every server's state; `reconnect {name}` → connects one again and returns the states;
+`signIn {name}` → `{ authorizationUrl }` to open, or null when the stored tokens refreshed.

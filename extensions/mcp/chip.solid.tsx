@@ -1,4 +1,4 @@
-import { LoaderCircle, Plug, RefreshCw } from '@lucide/solid'
+import { LoaderCircle, LogIn, Plug, RefreshCw } from '@lucide/solid'
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { Button } from '@/components/ui/button.solid.tsx'
 import { Popover, PopoverContent } from '@/components/ui/popover.solid.tsx'
@@ -15,7 +15,7 @@ import {
   useNow,
   writingAs,
 } from '@/sdk/solid'
-import { ReconnectAction, StatusAction } from './refs.ts'
+import { ReconnectAction, SignInAction, StatusAction } from './refs.ts'
 import type { McpServerStatus } from './refs.ts'
 
 const settling = (servers: McpServerStatus[] | undefined) => {
@@ -34,7 +34,12 @@ function useServers() {
   return { servers, refresh }
 }
 
-const tone = { connected: 'bg-success', connecting: 'bg-muted-foreground/50', failed: 'bg-error' }
+const tone = {
+  connected: 'bg-success',
+  connecting: 'bg-muted-foreground/50',
+  failed: 'bg-error',
+  signin: 'bg-warning',
+}
 
 function Row(props: { server: McpServerStatus; refresh: () => void }) {
   const [busy, setBusy] = createSignal(false)
@@ -48,6 +53,26 @@ function Row(props: { server: McpServerStatus; refresh: () => void }) {
     try {
       await api.action(ReconnectAction, { name: props.server.name }, { conversationId: ROOT })
     } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setBusy(false)
+      props.refresh()
+    }
+  }
+  const signIn = async () => {
+    setBusy(true)
+    setError(undefined)
+    const page = window.open('about:blank', '_blank')
+    try {
+      const { authorizationUrl } = await api.action(
+        SignInAction,
+        { name: props.server.name },
+        { conversationId: ROOT },
+      )
+      if (authorizationUrl && page) page.location.href = authorizationUrl
+      else page?.close()
+    } catch (failure) {
+      page?.close()
       setError(errorMessage(failure))
     } finally {
       setBusy(false)
@@ -97,6 +122,19 @@ function Row(props: { server: McpServerStatus; refresh: () => void }) {
           </Show>
         </p>
       </Show>
+      <Show when={props.server.state === 'signin'}>
+        <Button
+          class="mt-1 ml-3.5 inline-flex items-center gap-1 rounded-sm border border-border px-1.5 py-0.5 text-[0.6875rem] font-normal text-foreground/90 transition-colors hover:bg-accent"
+          data-mcp-signin={props.server.name}
+          disabled={busy()}
+          onClick={signIn}
+          size={null}
+          variant={null}
+        >
+          <LogIn class="size-3" />
+          Sign in
+        </Button>
+      </Show>
       <Show when={props.server.missing}>
         {(missing) => (
           <Button
@@ -128,7 +166,9 @@ export function Chip() {
   const connected = createMemo(
     () => servers()?.filter((server) => server.state === 'connected').length ?? 0,
   )
-  const failed = createMemo(() => servers()?.some((server) => server.state === 'failed'))
+  const failed = createMemo(() =>
+    servers()?.some((server) => server.state === 'failed' || server.state === 'signin'),
+  )
   const total = () => servers()?.length ?? 0
   return (
     <Show when={total()}>
