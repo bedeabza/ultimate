@@ -271,7 +271,6 @@ export default async function mcp(host: ExtensionHost) {
   function awaitSignIn(server: Server) {
     server.client = undefined
     server.state = 'signin'
-    server.error = 'Sign in from the mcp chip in the status line'
   }
 
   function fail(server: Server, error: string) {
