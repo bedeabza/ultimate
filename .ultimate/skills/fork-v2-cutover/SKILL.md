@@ -12,27 +12,43 @@ homes at once. The user does the stop and start steps; you prepare and check.
 
 ## Before (the day before is fine)
 
-1. List the instances: `ps -axo pid,command | grep 'bin/ultimate.ts' | grep -v grep` and each one's cwd
-   (`lsof -a -p <pid> -d cwd`). Expect one per project home under `~/.ultimate/projects/`.
+1. List the instances: `ps -axo pid,command | grep -E 'bin/ultimate.ts|server/main.ts' | grep -v grep` and each
+   one's cwd (`lsof -a -p <pid> -d cwd`). Expect one supervisor and one core per project home under
+   `~/.ultimate/projects/`.
 2. Note one-shot script automations still waiting (they are dropped by the migration) and let them finish or write
    down what they wait for. Running script processes under `~/.ultimate/automations/` must be killed after the stop.
 3. Check no `~/.ultimate/projects/*/pending-chapter.json` exists.
-4. The v2 branch is merged into the fork's `main` with `git merge -s ours` (old history kept as a parent, content
-   v2) but **not yet checked out in the clone**. Tag the old tip: `git tag fork-v1-final <old main>` and push the tag.
+4. Tag the old tip and push the tag: `git tag fork-v1-final origin/main && git push origin fork-v1-final`. Then make
+   the new main from the v2 branch, keeping the old history as a parent but the v2 content (`-s ours` keeps the
+   checked-out side, so run it on the v2 branch, never on `main`), and push it as a fast-forward:
+
+   ```sh
+   git checkout -B v2-cutover <v2 branch tip>
+   git merge -s ours -m "Move the fork onto upstream v2" origin/main
+   git diff <v2 branch tip> HEAD --stat   # must print nothing
+   git push origin v2-cutover:main
+   ```
+
+   Do this outside the clone (a worktree), so the running instances do not see it before the cutover.
 
 ## Cutover (with the user)
 
 1. The user stops every instance (each `pnpm start` / `ultimate` process, through its own terminal or supervisor).
    Confirm with the `ps` above that none is left, then kill leftover script automation processes
-   (`pgrep -fl '.ultimate/automations/'`, `pgrep -fl '.ultimate/automations/local-migrate'`).
-2. Back up the whole home as an APFS clone (instant, little extra disk): `cp -cR ~/.ultimate ~/.ultimate-pre-v2-$(date +%F)`.
+   (`pgrep -fl '.ultimate/automations/'`).
+2. Back up the whole home as an APFS clone (instant, little extra disk), into a folder that must not exist yet:
+   `B=~/.ultimate-pre-v2-$(date +%F-%H%M); test ! -e $B && cp -cR ~/.ultimate $B`.
 3. Switch the clone: `cd <clone> && git checkout main && git pull --ff-only && pnpm install --frozen-lockfile`.
 4. Edit `~/.ultimate/settings.json` (show the user the diff):
    - remove deleted extensions from `extensions.enable`/`disable`: `acp`, `antigravity`, `debug`, `dream`, `health`,
      `info`, `notices`, `page-agent`, `phase`, `plan`, `presence`, `questions`, `reel`, `review`,
      `screen-recorder`, `sender`, `share`, `side-chat`, `splash`, `todos`, `video`, `viewers`, `voice`, `voice-live`;
      `mcp` is on by default and can leave `enable`;
-   - replace `mcp.servers` with the top-level `mcpServers` (same `url` entries).
+   - replace `mcp.servers` with the top-level `mcpServers` (same `url` entries);
+   - run reviews on GPT-6.3 Astra in every project, merged into any `modelFamilies` already there:
+     `"modelFamilies": { "families": { "review": { "model": "openai-codex/gpt-6.3-astra", "thinking": "high" } } }`.
+     `fast` and `tiny` keep their built-in models. Once the first project runs, check that Settings → Models shows
+     `review` on `gpt-6.3-astra`.
 5. The user starts the Ultimate project first. Check: it boots, the Inbox shows the `v2 migration` to-do, the mcp
    chip shows each server as `signin`; the user clicks **Sign in** for each (a browser on this machine).
 6. Run the `migrate-to-v2` skill there (clone `skills/migrate-to-v2/SKILL.md`).
@@ -46,5 +62,7 @@ homes at once. The user does the stop and start steps; you prepare and check.
 ## Rollback
 
 Stop every instance, `git checkout fork-v1-final && pnpm install --frozen-lockfile` in the clone, and restore the
-home: `rm -rf ~/.ultimate && cp -cR ~/.ultimate-pre-v2-<date> ~/.ultimate`. Old builds cannot open a store the
-migration upgraded, so restoring the home is required, not optional. Keep the backup until the user says v2 is good.
+home, setting the v2 one aside rather than deleting it (it holds everything since the cutover: conversations, OAuth
+tokens, new secrets, worktrees): `mv ~/.ultimate ~/.ultimate-v2-failed-$(date +%F-%H%M) && cp -cR <backup> ~/.ultimate`.
+Old builds cannot open a store the migration upgraded, so restoring the home is required, not optional. Keep the
+backup until the user says v2 is good.
