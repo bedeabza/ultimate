@@ -23,6 +23,8 @@ async function saveFile(dir: string, name: string, bytes: Uint8Array) {
   }
 }
 
+const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+
 const extensionOf = (mimeType: string) =>
   ({ 'image/jpeg': '.jpg', 'image/svg+xml': '.svg' })[mimeType] ??
   `.${mimeType.split('/')[1]?.replace(/\W/g, '') || 'bin'}`
@@ -33,7 +35,12 @@ async function download(dir: string, uri: string, name: string, signal?: AbortSi
     throw new Error('only http(s) links are downloaded; read it with the server’s own tools')
   const response = await fetch(url, { signal })
   if (!response.ok) throw new Error(`download failed: HTTP ${response.status}`)
-  return saveFile(dir, name || basename(url.pathname) || 'download', await response.bytes())
+  if (Number(response.headers.get('content-length')) > MAX_DOWNLOAD_BYTES)
+    throw new Error(`larger than ${MAX_DOWNLOAD_BYTES / 1024 / 1024} MB; download it yourself`)
+  const bytes = await response.bytes()
+  if (bytes.length > MAX_DOWNLOAD_BYTES)
+    throw new Error(`larger than ${MAX_DOWNLOAD_BYTES / 1024 / 1024} MB; download it yourself`)
+  return saveFile(dir, name || basename(url.pathname) || 'download', bytes)
 }
 
 export async function savedContent(
@@ -58,7 +65,11 @@ export async function savedContent(
     else if (block.type === 'resource' && 'blob' in block.resource) {
       const { uri, blob, mimeType } = block.resource
       saved(
-        await saveFile(dir, basename(new URL(uri).pathname), Uint8Array.fromBase64(blob)),
+        await saveFile(
+          dir,
+          uri.split(/[?#]/)[0].split('/').findLast(Boolean) ?? '',
+          Uint8Array.fromBase64(blob),
+        ),
         `${uri}${mimeType ? `, ${mimeType}` : ''}`,
       )
     } else if (block.type === 'resource_link') {

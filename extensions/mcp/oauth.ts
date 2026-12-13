@@ -5,6 +5,9 @@ import {
   createMcpAuthProvider,
   listenForLoopbackSignIn,
   McpRefreshLockBusyError,
+  McpSignInCancelledError,
+  OAuthError,
+  OAuthRegistrationError,
   startMcpSignIn,
   waitForLoopbackSignIn,
 } from '@earendil-works/pi-mcp/oauth'
@@ -27,10 +30,11 @@ export function credentialStore(
   serverUrl: string,
 ): McpOAuthServerStore {
   const file = join(userHome, '.ultimate/mcp/oauth', `${server}.json`)
+  const boundUrl = String(new URL(serverUrl))
   return {
     async load() {
       const state = await readJson<McpOAuthState | undefined>(file, undefined)
-      return state?.serverUrl === serverUrl ? state : undefined
+      return state?.serverUrl === boundUrl ? state : undefined
     },
     save: (state) => writeJson(file, state, { mode: 0o600 }),
     async withRefreshLock(fn) {
@@ -68,24 +72,33 @@ export function authProvider(
   })
 }
 
-export type SignIn = { authorizationUrl: string; done: Promise<void>; cancel(): void }
+export const signInFailure = (error: unknown) =>
+  error instanceof OAuthError
+    ? `the authorization server refused it (${error.code})`
+    : error instanceof OAuthRegistrationError
+      ? `client registration failed (HTTP ${error.status})`
+      : error instanceof McpSignInCancelledError
+        ? 'cancelled'
+        : error instanceof Error
+          ? error.name
+          : 'unknown error'
 
 export async function signIn(options: {
   store: McpOAuthServerStore
   serverUrl: string
   settings: McpOAuthSettings
   challenge?: OAuthChallenge
-}): Promise<SignIn | undefined> {
-  const { store, serverUrl, settings, challenge } = options
+  signal: AbortSignal
+}): Promise<{ authorizationUrl: string; done: Promise<void> } | undefined> {
+  const { store, serverUrl, settings, challenge, signal } = options
   const { callback, redirectUrl } = await listenForLoopbackSignIn({ serverUrl, store, settings })
-  const controller = new AbortController()
   const common = {
     serverUrl,
     store,
     settings,
     redirectUrl,
     challenge,
-    signal: controller.signal,
+    signal,
     clientName: CLIENT_NAME,
   }
   try {
@@ -94,14 +107,10 @@ export async function signIn(options: {
       await callback.close()
       return undefined
     }
-    const done = waitForLoopbackSignIn({ callback, authorization, signal: controller.signal })
+    const done = waitForLoopbackSignIn({ callback, authorization, signal })
       .then((response) => completeMcpSignIn({ ...common, authorization, response }))
       .finally(() => callback.close())
-    return {
-      authorizationUrl: authorization.authorizationUrl,
-      done,
-      cancel: () => controller.abort(),
-    }
+    return { authorizationUrl: authorization.authorizationUrl, done }
   } catch (error) {
     await callback.close()
     throw error

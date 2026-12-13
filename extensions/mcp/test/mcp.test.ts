@@ -130,6 +130,7 @@ it('connects configured servers, lists and calls their tools, and isolates a fai
       mcpServers: {
         echo: { type: 'http', url, headers: { Authorization: 'Bearer ${ECHO_TOKEN}' } },
         locked: { url },
+        expired: { url, headers: { authorization: 'Bearer old' } },
         broken: { args: ['no command'] },
       },
     }),
@@ -151,6 +152,7 @@ it('connects configured servers, lists and calls their tools, and isolates a fai
   expect(status()).toMatchObject([
     { name: 'echo', state: 'connected', tools: 2 },
     { name: 'locked', state: 'signin' },
+    { name: 'expired', state: 'failed', error: 'MCP server requires authentication' },
     { name: 'broken', state: 'failed', error: 'Invalid entry: needs a command or a url' },
   ])
   const run = (args: Parameters<typeof tool.execute>[0]) =>
@@ -301,7 +303,7 @@ async function serveWithOAuth() {
     request.on('data', (chunk) => (text += chunk))
     request.on('end', () => {
       if (url.pathname.startsWith('/.well-known/oauth-protected-resource'))
-        return json(200, { resource: `${origin}/mcp`, authorization_servers: [origin] })
+        return json(200, { resource: `${origin}/`, authorization_servers: [origin] })
       if (url.pathname === '/.well-known/oauth-authorization-server')
         return json(200, {
           issuer: origin,
@@ -328,7 +330,7 @@ async function serveWithOAuth() {
       if (!bearer || !issued.has(bearer))
         return response
           .writeHead(401, {
-            'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
+            'www-authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
           })
           .end()
       if (request.method !== 'POST') return response.writeHead(405).end()
@@ -363,7 +365,7 @@ async function serveWithOAuth() {
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
   })
-  return `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`
 }
 
 it('signs in to a server behind OAuth, keeps its tokens private, and saves attachments to disk', async () => {
@@ -397,9 +399,11 @@ it('signs in to a server behind OAuth, keeps its tokens private, and saves attac
   const stored = join(root, '.ultimate/mcp/oauth/mail.json')
   expect((await stat(stored)).mode & 0o777).toBe(0o600)
   expect(JSON.parse(await readFile(stored, 'utf8'))).toMatchObject({
-    serverUrl: url,
+    serverUrl: `${url}/`,
     tokens: { access_token: 'access-1' },
   })
+  await actions.reconnect({ name: 'mail' }, { host } as never)
+  expect(status()[0]).toMatchObject({ state: 'connected' })
 
   const result = await tool.execute(
     { server: 'mail', tool: 'attachment', args: {}, save: 'mail' },

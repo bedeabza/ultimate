@@ -26,7 +26,7 @@ export async function fitImages(
               block.mimeType,
               requestImageLimits,
             )
-            if (cache.size >= 1000) cache.delete(cache.keys().next().value!)
+            if (cache.size >= 100) cache.delete(cache.keys().next().value!)
             cache.set(key, prepared && { data: prepared.data, mimeType: prepared.mimeType })
           }
           const prepared = cache.get(key)
