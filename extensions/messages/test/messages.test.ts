@@ -398,6 +398,8 @@ async function fixture(sendGate?: {
       text.includes('HOLDONREPORT')
     )
       return fauxAssistantMessage([fauxToolCall('hold', {})], { stopReason: 'toolUse' })
+    if (last.role === 'user' && text === 'NOCONTENT')
+      return fauxAssistantMessage([fauxText('(no content)')])
     if (last.role === 'user' && text.startsWith('Message from') && text.includes('\nASK'))
       return fauxAssistantMessage([fauxText('Scope changed. Proceed?\n1. Yes\n2. No')])
     return fauxAssistantMessage([fauxText(last.role === 'toolResult' ? 'Done' : `Answer: ${text}`)])
@@ -1779,6 +1781,16 @@ it("routes a branch's later final answer to its starter once, waking it when the
   await f.open()
   await b.settled()
   expect(await b.from()).toHaveLength(2)
+})
+it('sends nothing for a branch\'s final answer that is only the Claude Code "(no content)" placeholder', async () => {
+  // Babysitting branches woken by an automation ended quiet passes with no text; the Claude Code provider stored it as
+  // "(no content)", and their starter got "Message from #565: (no content)" four times an hour.
+  const f = await fixture()
+  const b = await branched(f)
+  await b.later('NOCONTENT')
+  expect(await b.from()).toHaveLength(1)
+  await b.later('(no content)')
+  expect((await b.from()).at(-1)).toMatchObject({ to: 1, text: 'Answer: (no content)' })
 })
 it("routes a branch's final answer as its report after it updated its starter mid-run", async () => {
   // ultimate-eval 20261115t1854 #106 replied to @ultimate's task and submitted in one round, then stopped later; its

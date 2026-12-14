@@ -17,5 +17,9 @@ export async function answerText(tx: Tx, conversationId: ConversationId, answer:
   if (asked !== undefined) return asked
   const message = (await tx.entry(answer))?.model?.[0]
   if (message?.role !== 'assistant') return ''
-  return message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('')
+  return withoutPlaceholder(
+    message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''),
+  )
 }
+
+export const withoutPlaceholder = (text: string) => (text.trim() === '(no content)' ? '' : text)
