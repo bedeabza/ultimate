@@ -1,6 +1,5 @@
 import type { ConversationId } from '@earendil-works/pi-durable'
 import { createMemo, Show } from 'solid-js'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip.solid.tsx'
 import { cn, formatAgo, keepLast, ROOT, useAction, useDocOf, useNow } from '@/sdk/solid'
 import { useAutomations } from '../automations/ui.solid.tsx'
 import { StandingDoc } from '../subagents/refs.ts'
@@ -41,25 +40,21 @@ export function StageLabel(props: { stage: IssueStage }) {
   const detail = () =>
     [
       `${props.stage.issue} in Linear: ${props.stage.status}`,
-      props.stage.returned ? 'back in this stage after a later one' : undefined,
+      props.stage.returned ? 'moved back from a later stage' : undefined,
       `read ${formatAgo(props.stage.at, now(), { ago: true })}`,
     ]
       .filter(Boolean)
       .join(' · ')
   return (
-    <Tooltip>
-      <TooltipTrigger
-        aria-label={detail()}
-        class={cn(
-          'max-w-[35%] shrink-0 truncate rounded bg-muted/70 px-1.5 font-sans',
-          tones[toneOf(props.stage)],
-        )}
-        data-issue-stage={props.stage.status}
-        render={(trigger) => <span {...trigger} />}
-      >
-        {props.stage.status}
-      </TooltipTrigger>
-      <TooltipContent side="right">{detail()}</TooltipContent>
-    </Tooltip>
+    <span
+      class={cn(
+        'max-w-[35%] shrink-0 truncate rounded bg-muted/70 px-1.5 font-sans',
+        tones[toneOf(props.stage)],
+      )}
+      data-issue-stage={props.stage.status}
+      title={detail()}
+    >
+      {props.stage.status}
+    </span>
   )
 }

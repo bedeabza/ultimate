@@ -14,6 +14,6 @@ automation fires. A failed read keeps the last stage; with none, or without a `l
 
 ## Look
 
-The status name in a quiet muted pill, amber when the issue came back to a stage it had left (a QA kickback to
-In Progress), green once it is ready for release or completed. The tooltip gives the issue, its status and when it
+The status name in a quiet muted pill, amber when its last move went back to an earlier stage (a QA kickback to
+In Progress), green once it is ready for release or completed. Its tooltip (a `title`, as the rest of the line has, since the row's summary card takes the hover) gives the issue, its status and when it
 was read.

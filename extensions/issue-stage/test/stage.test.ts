@@ -34,6 +34,18 @@ it('reads the stage from a Linear issue and marks one that came back from QA', (
     at: 1,
   })
   expect(toneOf(kickback)).toBe('returned')
+  const retest = stageOf(
+    'YAR-1085',
+    linear('Testing', 'started', [
+      'In Progress',
+      'Code Review',
+      'Testing',
+      'In Progress',
+      'Testing',
+    ]),
+    1,
+  )
+  expect(retest.returned).toBe(false)
   const review = stageOf(
     'YAR-1086',
     linear('Code Review', 'started', ['In Progress', 'Code Review']),

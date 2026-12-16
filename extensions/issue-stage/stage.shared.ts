@@ -34,12 +34,14 @@ export function stageOf(issue: string, json: string, at: number): IssueStage {
   const read = JSON.parse(json) as LinearIssue
   if (typeof read.status !== 'string' || typeof read.statusType !== 'string')
     throw new Error(`Linear returned no status for ${issue}`)
-  const earlier = (read.stateHistory ?? []).slice(0, -1).map((entry) => entry.state?.name)
+  const names = (read.stateHistory ?? []).map((entry) => entry.state?.name)
+  const first = (name: unknown) => names.indexOf(name)
+  const previous = names.at(-2)
   return {
     issue,
     status: read.status,
     type: read.statusType,
-    returned: earlier.includes(read.status) && read.statusType === 'started',
+    returned: previous !== undefined && first(previous) > first(read.status),
     at,
   }
 }

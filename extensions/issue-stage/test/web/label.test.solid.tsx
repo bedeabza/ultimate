@@ -21,8 +21,8 @@ it('labels the stage quietly, amber after a QA kickback, green when ready, and s
   const [review, kickback, ready] = [...view.querySelectorAll<HTMLElement>('[data-issue-stage]')]
   expect(review.textContent).toBe('Code Review')
   expect(review.className).toContain('text-muted-foreground')
-  expect(review.getAttribute('aria-label')).toBe('YAR-1085 in Linear: Code Review · read 3m ago')
+  expect(review.getAttribute('title')).toBe('YAR-1085 in Linear: Code Review · read 3m ago')
   expect(kickback.className).toContain('text-amber-700')
-  expect(kickback.getAttribute('aria-label')).toContain('back in this stage after a later one')
+  expect(kickback.getAttribute('title')).toContain('moved back from a later stage')
   expect(ready.className).toContain('text-success')
 })
