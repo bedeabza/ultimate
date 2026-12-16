@@ -30,7 +30,7 @@ import { CommitCount } from '../workspaces/ui.solid.tsx'
 import type { Landing } from './landings.web.ts'
 import { earlierKey, foldLines } from './fold.web.ts'
 import type { FoldLine } from './fold.web.ts'
-import { PreviewUp, UnderRow } from './points.web.ts'
+import { PreviewUp, RowMeta, UnderRow } from './points.web.ts'
 import { referenceOnClick } from './reference-click.web.ts'
 import { ChildRow, RenameField, RowMenu, useRename, workingLabels } from './rows.solid.tsx'
 import { Section } from './section.solid.tsx'
@@ -218,6 +218,7 @@ function PhasedFlightRow(props: {
             <Show when={feature()}>
               {(tag) => <FeatureTag class="max-w-[35%] shrink-0" feature={tag()} />}
             </Show>
+            <Provided point={RowMeta} input={{ conversation: props.id }} />
             <span class={cn('min-w-0 truncate', looks()[0])} title={state().label}>
               {state().label}
             </span>

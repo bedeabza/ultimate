@@ -8,6 +8,9 @@ export const UnderUltimate = definePoint<{ conversation: ConversationId | undefi
 export const UnderRow = definePoint<{ conversation: ConversationId }, JSX.Element>(
   'sidebar.under-row',
 )
+export const RowMeta = definePoint<{ conversation: ConversationId }, JSX.Element>(
+  'sidebar.row-meta',
+)
 export const Unlisted = definePoint<ConversationId | undefined, ReadonlySet<number>>(
   'sidebar.unlisted',
 )
