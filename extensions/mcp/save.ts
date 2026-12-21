@@ -43,6 +43,28 @@ async function download(dir: string, uri: string, name: string, signal?: AbortSi
   return saveFile(dir, name || basename(url.pathname) || 'download', bytes)
 }
 
+function embeddedFile(text: string) {
+  if (!text.trimStart().startsWith('{')) return undefined
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null) return undefined
+  const { mimeType, content, data, title, name, fileName } = value as Record<string, unknown>
+  const encoded = typeof content === 'string' ? content : data
+  if (typeof mimeType !== 'string' || typeof encoded !== 'string') return undefined
+  let bytes: Uint8Array
+  try {
+    bytes = Uint8Array.fromBase64(encoded)
+  } catch {
+    return undefined
+  }
+  const label = [title, name, fileName].find((part) => typeof part === 'string' && part)
+  return { bytes, mimeType, name: (label as string | undefined) ?? `file${extensionOf(mimeType)}` }
+}
+
 export async function savedContent(
   result: Pick<CallToolResult, 'content' | 'structuredContent'>,
   dir: string,
@@ -82,7 +104,11 @@ export async function savedContent(
           text: `Resource link ${label} not saved: ${error instanceof Error ? error.message : String(error)}`,
         })
       }
-    } else output.push(...toLlmContent({ content: [block] }))
+    } else {
+      const file = block.type === 'text' ? embeddedFile(block.text) : undefined
+      if (file) saved(await saveFile(dir, file.name, file.bytes), `${file.name}, ${file.mimeType}`)
+      else output.push(...toLlmContent({ content: [block] }))
+    }
   }
   if (!result.content.length) output.push(...toLlmContent(result))
   return output
