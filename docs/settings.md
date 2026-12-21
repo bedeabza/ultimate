@@ -67,6 +67,10 @@ The project list (the projects rail, ⌘K → Go to project…, `host.projects()
 order and the rest after them as before, so a new project does not move the ones you know. A name matches the
 project's `name` (or its folder name when unset); names that match nothing are ignored. It is read on every listing.
 
+`projectColors` (user settings only, a project name to a palette colour, for example `{ "my-app": "orange" }`) sets a
+project's swatch in the sidebar, the projects rail and ⌘K; colours, matching and siblings are in
+`extensions/sidebar/README.md`.
+
 A project can name the app it installs as and pin its port, so each project's Chrome or home-screen app keeps its own
 name, icon and origin. `app.name` (for example `"Ultimate - my-app"`) is the web manifest's `name` and `short_name`
 and the home-screen title; `app.icon` is a PNG path relative to the project (512×512 is best), served as the
