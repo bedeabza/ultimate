@@ -1,6 +1,16 @@
 const UNRESERVED_COOL_HUES = [145, 162, 179, 196, 213, 230, 247]
 const ULTIMATE_BRAND_COLOUR = { hue: 300, chroma: 0.11 }
 const PROJECT_CHROMA = 0.06
+export const PROJECT_PALETTE: Record<string, { hue: number; chroma: number }> = {
+  rose: { hue: 10, chroma: PROJECT_CHROMA },
+  orange: { hue: 50, chroma: PROJECT_CHROMA },
+  amber: { hue: 80, chroma: PROJECT_CHROMA },
+  green: { hue: 145, chroma: PROJECT_CHROMA },
+  teal: { hue: 190, chroma: PROJECT_CHROMA },
+  blue: { hue: 250, chroma: PROJECT_CHROMA },
+  violet: { hue: 295, chroma: PROJECT_CHROMA },
+  slate: { hue: 255, chroma: 0.015 },
+}
 const SIBLING_LIGHTNESS_AND_HUE_OFFSETS = [
   { lightnessOffset: 0, hueOffset: 0 },
   { lightnessOffset: -0.1, hueOffset: 8 },
@@ -17,7 +27,13 @@ const hash = (text: string) => {
 
 export const stemOf = (name: string) => name.toLowerCase().split(/[-_.\s]+/)[0] ?? ''
 
-export function colourOf(name: string, family: readonly string[] = []) {
+export const projectKey = (name: string) =>
+  name
+    .toLowerCase()
+    .replaceAll(/[-_\s]+/g, ' ')
+    .trim()
+
+export function colourOf(name: string, family: readonly string[] = [], chosen?: string) {
   const key = name.toLowerCase()
   const stem = stemOf(key)
   const siblings = [...new Set(family.map((item) => item.toLowerCase()))]
@@ -32,13 +48,17 @@ export function colourOf(name: string, family: readonly string[] = []) {
           ((place >= 0 ? place : hash(key.slice(stem.length))) %
             (SIBLING_LIGHTNESS_AND_HUE_OFFSETS.length - 1))
     ]
-  const brand = stem === 'ultimate'
+  const base =
+    (chosen && Object.hasOwn(PROJECT_PALETTE, chosen) && PROJECT_PALETTE[chosen]) ||
+    (stem === 'ultimate'
+      ? ULTIMATE_BRAND_COLOUR
+      : {
+          hue: UNRESERVED_COOL_HUES[hash(stem) % UNRESERVED_COOL_HUES.length],
+          chroma: PROJECT_CHROMA,
+        })
   return {
-    hue:
-      (brand
-        ? ULTIMATE_BRAND_COLOUR.hue
-        : UNRESERVED_COOL_HUES[hash(stem) % UNRESERVED_COOL_HUES.length]) + shade.hueOffset,
-    chroma: brand ? ULTIMATE_BRAND_COLOUR.chroma : PROJECT_CHROMA,
+    hue: base.hue + shade.hueOffset,
+    chroma: base.chroma,
     lightness: shade.lightnessOffset,
   }
 }
@@ -46,8 +66,8 @@ export function colourOf(name: string, family: readonly string[] = []) {
 export const swatchClass =
   'block shrink-0 bg-[oklch(calc(0.74_+_var(--swatch-l))_var(--swatch-c)_var(--swatch-h))] transition-opacity dark:bg-[oklch(calc(0.6_+_var(--swatch-l))_var(--swatch-c)_var(--swatch-h))]'
 
-export function swatchStyle(folder: string, family?: readonly string[]) {
-  const { hue, chroma, lightness } = colourOf(folder, family)
+export function swatchStyle(folder: string, family?: readonly string[], chosen?: string) {
+  const { hue, chroma, lightness } = colourOf(folder, family, chosen)
   return { '--swatch-h': `${hue}`, '--swatch-c': `${chroma}`, '--swatch-l': `${lightness}` }
 }
 

@@ -17,12 +17,27 @@ It renders conversations' points (`conversations.phase`) and the
 `sidebar.top` slot. Rows open conversations through `shell.switchConversation`, which brings the Agent surface back from
 another surface such as lineage's Memory.
 
+## Project colours
+
+`ProjectSwatch` (also in the projects rail, ⌘K → Go to project… and the launcher) colours a project from a hash of
+its name, @ultimate's own projects in the brand purple. `projectColors` in `~/.ultimate/settings.json` (user settings
+only) picks one instead, by the project name the sidebar shows:
+
+```json
+{ "projectColors": { "my-app": "orange", "My Site": "teal" } }
+```
+
+Names match ignoring case, `-`, `_` and spaces. Colours come from a muted palette that reads in light and dark mode:
+`orange`, `amber`, `green`, `teal`, `blue`, `violet`, `rose`, `slate`. Siblings (`my-app`, `my-app-docs`) keep their
+lighter and darker shades of the chosen hue. Another colour is ignored with one notice, and the project keeps its own.
+The server facet's `colors` action reads the map and reloads on settings changes, so an edit applies live.
+
 ## Sections
 
 Every section folds the same way (`Section`, `section.solid.tsx`): a quiet mono heading with a chevron and a count,
 its fold state in `ext.conversations.closedSections` (or `openedSections` for those folded by default). Top to bottom:
 
-- **Project** (`project.solid.tsx`): a bar of its colour (`ProjectSwatch`), its prettified folder name and its path
+- **Project** (`project.solid.tsx`): a bar of its colour (`ProjectSwatch`, below), its prettified folder name and its path
   from home (`#<worktree>` in a branch checkout, `preview · …` on a preview), and, when `origin` is on GitHub, its
   `owner/repo` with `private` or `public` (workspaces' `repo`). A brain and the memory count (`useMemorySummary`,
   `root.solid.tsx`, @ultimate's memories by kind in its title) open Settings → Memory. Conversation 1, which

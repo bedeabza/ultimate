@@ -1,11 +1,18 @@
 /** The sidebar's parts for other extensions' Solid code: a project's colour swatch and its GitHub label. */
 import { Lock } from '@lucide/solid'
 import { Show } from 'solid-js'
-import { cn } from '@/sdk/solid'
+import { cn, keepLast, ROOT, useAction, useSystem } from '@/sdk/solid'
 import type { GithubRepo } from '../workspaces/refs.ts'
-import { githubMarkPath, isHiddenRepo, swatchClass, swatchStyle } from './colour.web.ts'
+import {
+  githubMarkPath,
+  isHiddenRepo,
+  projectKey,
+  swatchClass,
+  swatchStyle,
+} from './colour.shared.ts'
+import { ColorsAction } from './refs.ts'
 
-export { stemOf } from './colour.web.ts'
+export { stemOf } from './colour.shared.ts'
 /** Whether a preview started by this conversation is running, provided by `instance`. */
 export { PreviewUp } from './points.web.ts'
 /** Rows nested under @ultimate's row, in discovery order; the input names @ultimate's conversation when it exists. */
@@ -15,18 +22,28 @@ export { UnderRow } from './points.web.ts'
 /** Conversations hidden from the top-level lists; the sidebar takes the union of the providers' sets. */
 export { Unlisted } from './points.web.ts'
 
-/** Folder `folder`'s colour, shaded apart from its `family` (the other folders shown beside it), as the sidebar draws it. */
+/**
+ * Folder `folder`'s colour, shaded apart from its `family` (the other folders shown beside it), as the sidebar draws it:
+ * the user's `projectColors` choice for it, else one from its name.
+ */
 export function ProjectSwatch(props: {
   folder: string
   family?: readonly string[]
   class?: string
 }) {
+  const system = useSystem()
+  const colors = useAction(ColorsAction, null, {
+    conversation: ROOT,
+    onError: keepLast,
+    on: () =>
+      system()?.extensions.find((extension) => extension.name === 'sidebar')?.server?.loadedAt,
+  })
   return (
     <span
       aria-hidden="true"
       class={cn(swatchClass, props.class)}
       data-project-swatch={props.folder}
-      style={swatchStyle(props.folder, props.family)}
+      style={swatchStyle(props.folder, props.family, colors.data()?.[projectKey(props.folder)])}
     />
   )
 }
