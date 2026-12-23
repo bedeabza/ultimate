@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -257,7 +258,7 @@ it('runs a group to its exit code and stops it on abort; an aborted signal runs 
   }
 })
 
-it('returns when a process outside the group keeps its output open', async () => {
+it('kills a process that left the group, and returns without waiting for its output', async () => {
   const directory = await temp('ultimate-process-group-')
   const pidFile = join(directory, 'escaped')
   try {
@@ -280,12 +281,73 @@ it('returns when a process outside the group keeps its output open', async () =>
       },
     )
     expect(code).toBe(0)
-    expect(running(Number(await readFile(pidFile, 'utf8')))).toBe(true)
-    expect(Date.now() - began).toBeGreaterThanOrEqual(1000)
-    expect(Date.now() - began).toBeLessThan(5000)
+    const linux = process.platform === 'linux'
+    const escaped = Number(readFileSync(pidFile, 'utf8'))
+    if (linux) await until(() => !running(escaped))
+    expect(running(escaped)).toBe(!linux)
+    expect(Date.now() - began).toBeLessThan(linux ? 1000 : 5000)
   } finally {
     const escaped = Number(await readFile(pidFile, 'utf8').catch(() => '0'))
-    if (escaped) process.kill(escaped, 'SIGKILL')
+    if (escaped && running(escaped)) process.kill(escaped, 'SIGKILL')
+    await removeTemp(directory)
+  }
+})
+
+it('persists the run marker beside the pid file until the group is stopped', async () => {
+  const directory = await temp('ultimate-process-group-')
+  try {
+    const pidFile = join(directory, 'pids', 'a.pid')
+    let output = ''
+    await runGroup('/bin/sh', ['-c', `cat '${pidFile}.marker'; echo "$ULTIMATE_RUN_GROUP"`], {
+      cwd: directory,
+      pidFile,
+      env: { ULTIMATE_RUN_GROUP: 'inherited' },
+      onOutput: (text) => (output += text),
+    })
+    const [saved, own] = output.trim().split('\n')
+    expect(saved).toMatch(/^[0-9a-f-]{36}$/)
+    expect(saved).toBe(own)
+    expect(await readdir(join(directory, 'pids'))).toEqual([])
+
+    const controller = new AbortController()
+    let seen = ''
+    await runGroup('/bin/sh', ['-c', `cat '${pidFile}.marker'; sleep 60`], {
+      cwd: directory,
+      pidFile,
+      signal: controller.signal,
+      onOutput: (text) => {
+        seen += text
+        controller.abort()
+      },
+    })
+    expect(seen.trim()).toMatch(/^[0-9a-f-]{36}$/)
+    expect(await readdir(join(directory, 'pids'))).toEqual([])
+  } finally {
+    await removeTemp(directory)
+  }
+})
+
+it('sweeps a persisted marker to kill an escaped process after the leader died', async () => {
+  const directory = await temp('ultimate-process-group-')
+  const marker = 'crash-marker-1234'
+  const escaped = spawn('sleep', ['60'], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, ULTIMATE_RUN_GROUP: marker },
+  })
+  try {
+    const gone = spawn('true')
+    await once(gone, 'exit')
+    await writeFile(join(directory, 'left.pid'), `${gone.pid}\n`)
+    await writeFile(join(directory, 'left.pid.start'), `${await startTime(process.pid)}\n`)
+    await writeFile(join(directory, 'left.pid.marker'), `${marker}\n`)
+    await sweepPidFiles(directory)
+    const linux = process.platform === 'linux'
+    if (linux) await until(() => !running(escaped.pid!))
+    expect(running(escaped.pid!)).toBe(!linux)
+    expect(await readdir(directory)).toEqual([])
+  } finally {
+    if (running(escaped.pid!)) process.kill(escaped.pid!, 'SIGKILL')
     await removeTemp(directory)
   }
 })

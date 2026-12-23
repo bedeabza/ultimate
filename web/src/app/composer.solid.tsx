@@ -41,6 +41,7 @@ import {
 import { useExternal } from '../sdk/page.ts'
 import { splitAttachments } from './attachments.ts'
 import { ContributionError } from './contribution-error.solid.tsx'
+import { takeQuotes } from './quotes.ts'
 import { getDraft, restoreDraft, storedText } from './drafts.ts'
 import { PromptBox } from './prompt-box.solid.tsx'
 import {
@@ -56,9 +57,16 @@ import { statusTarget, subscribeStatusTarget } from './status-target.ts'
 
 const alt = isMac ? '⌥' : 'Alt'
 
-function blockedBy(agent: AgentState, models: ModelsResponse | undefined): string | undefined {
+function blockedBy(
+  agent: AgentState,
+  models: ModelsResponse | undefined,
+  touch: boolean,
+): string | undefined {
   const model = agent.model
-  if (!model) return `No model yet: ${isMac ? '⌘K' : 'Ctrl+K'} → Log in`
+  if (!model)
+    return touch
+      ? 'No model yet: tap Connect a provider'
+      : `No model yet: ${isMac ? '⌘K' : 'Ctrl+K'} → Log in`
   const found = models?.models.find(
     (candidate) => candidate.provider === model.provider && candidate.id === model.modelId,
   )
@@ -78,8 +86,13 @@ function inboxText(item: InboxItem): string {
   return blocks
     .flatMap((block) => {
       if (block.type !== 'text') return ['[image]']
-      const { text, files } = splitAttachments(block.text)
-      return [text, ...files.map((file) => `[${file.name}]`)].filter(Boolean)
+      const { text: words, files } = splitAttachments(block.text)
+      const { text, quotes } = takeQuotes(words)
+      return [
+        ...quotes.map((quote) => `[quote from ${quote.source.project}]`),
+        text,
+        ...files.map((file) => `[${file.name}]`),
+      ].filter(Boolean)
     })
     .join(' ')
 }
@@ -281,7 +294,8 @@ function ComposerEditor(props: { dock?: boolean }) {
     viewport() === 'phone' && scoped === null && !props.dock ? foldTarget() : null,
   )
   const setError = (message: string | undefined) => draft().set({ error: message })
-  const blocked = () => (loading() ? undefined : blockedBy(conversation().agent, models()))
+  const blocked = () =>
+    loading() ? undefined : blockedBy(conversation().agent, models(), viewport() === 'phone')
 
   async function submit(typed: PromptInput, how: 'followUp' | undefined) {
     const redirect = target()

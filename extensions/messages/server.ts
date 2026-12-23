@@ -21,7 +21,6 @@ import {
   ToolResultEntry,
   ToolTask,
 } from '@earendil-works/pi-durable'
-import type { ActionContext } from '../../server/actions.ts'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { Branches, WorkspacesApi } from '../workspaces/api.ts'
 import { Standing, SubagentSettled, SubagentsApi } from '../subagents/api.ts'
@@ -47,7 +46,7 @@ import type { Reply, Via } from './refs.ts'
 import { checkReply, replyText } from '../../lib/question-answers.ts'
 import { implementAction } from '../../lib/actions.ts'
 import { imagesParameter, SCAN_PAGE } from '../../lib/images.ts'
-import { actsFor, parentOf, Started, starterOf } from './addresses.ts'
+import { actsFor, parentOf, recipientName, Started, starterOf } from './addresses.ts'
 import { delivery, reportChild } from './delivery.ts'
 import { receiptOf, send } from './send.ts'
 import type { Device } from '../../shared/events.ts'
@@ -256,22 +255,6 @@ export const actions = {
     return { id: await dismiss(host, data.messageId, ctx, { device: writer && device }) }
   }),
   remote: remoteAction,
-  async addresses(_args: unknown, { host }: ActionContext) {
-    const agents = await host.need(SubagentsApi).residents(BACKGROUND_CONTEXT)
-    const index = await host.harness().snapshot(Standing, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT)
-    const conversations = host
-      .conversations()
-      .filter((c) => !c.parentConversationId)
-      .toSorted((a, b) => (b.inputAt ?? b.id) - (a.inputAt ?? a.id))
-      .slice(0, 50)
-    return {
-      agents: agents.map((a) => ({
-        ...a,
-        ...(index?.[a.name] === undefined ? {} : { id: index[a.name] }),
-      })),
-      conversations,
-    }
-  },
 }
 
 export default function messages(host: ExtensionHost) {
@@ -299,7 +282,11 @@ export default function messages(host: ExtensionHost) {
         const started = (await tx.doc(Started, id)).by
         const by =
           started === undefined ? undefined : await host.need(ConversationsApi).ownerIn(tx, started)
-        if (by !== undefined && ![by, id, 'landing'].includes(data.by) && !concluded.has(by))
+        if (
+          by !== undefined &&
+          ![by, started, id, 'landing'].includes(data.by) &&
+          !concluded.has(by)
+        )
           reports.push({ id, by })
       }
       const who = data.by === 'user' ? 'the user' : `#${data.by}`
@@ -384,7 +371,7 @@ export default function messages(host: ExtensionHost) {
     tasks: [delivery(host), route(host), tellTask(), EndRun],
     hooks: [
       hook(GenerationTask, {
-        // Pi upstream: @earendil-works/pi-durable@1.10.0 — patched transactional beforeInput hook.
+        // Pi upstream: @earendil-works/pi-durable@1.11.0 — patched transactional beforeInput hook.
         beforeInput: (_input, api) => openQuestionsNote(api.tx, api.conversationId, Date.now()),
         onYield: async (_answer, api, ctx) => {
           await observeRun(api.conversationId, api.taskId, ctx)
@@ -424,10 +411,12 @@ export default function messages(host: ExtensionHost) {
     ],
     sections: [
       section('messages', async (input, ctx) => {
-        if (!input.agent.tools.some((tool) => tool.name === 'message')) return undefined
+        const selfContained =
+          'Put everything the reader needs in the card, message or final answer itself: they may never see text you wrote before a tool call. Do not repeat a report you already sent.'
+        if (!input.agent.tools.some((tool) => tool.name === 'message')) return selfContained
         const parent = await parentOf(host, input.conversationId, ctx)
         if (parent !== undefined)
-          return `Use message only to update #${parent}, the conversation that started you, while you work; your final answer reaches it anyway as your report. Updates reach #${parent} as notes it reads with its next input. When you need its decision to continue, end your run with the question as your final answer.`
+          return `${selfContained} Use message only to update #${parent}, the conversation that started you, while you work; your final answer reaches it anyway as your report. Updates reach #${parent} as notes it reads with its next input. When you need its decision to continue, end your run with the question as your final answer.`
         const agents = await host.need(SubagentsApi).residents(ctx)
         const starter = await starterOf(host, input.conversationId, ctx)
         const upward =
@@ -437,7 +426,7 @@ export default function messages(host: ExtensionHost) {
         const asking = input.agent.tools.some((tool) => tool.name === ASK)
           ? ' Your final answer is what the user reads in your conversation; to ask them a decision, call ask, which is your final answer.'
           : ''
-        return `Use message to contact #id or @name.${asking} A message is one-way: it steers or queues the recipient's work, and no answer comes back from it. A subagent or branch you started answers with its report when it stops. Each input says where your final answer goes; when it says your answer is not sent and the sender needs to hear from you, message it.${upward}\n${agents.map((a) => `@${a.name} — ${a.description}`).join('\n')}`
+        return `${selfContained} Use message to contact #id or @name.${asking} A message is one-way: it steers or queues the recipient's work, and no answer comes back from it. A subagent or branch you started answers with its report when it stops. Each input says where your final answer goes; when it says your answer is not sent and the sender needs to hear from you, message it.${upward}\n${agents.map((a) => `@${a.name} — ${a.description}`).join('\n')}`
       }),
 
       section('projects', async (input, ctx) => {
@@ -522,11 +511,16 @@ export default function messages(host: ExtensionHost) {
               ),
               ctx,
             ))
+          const to = (
+            await host.harness().snapshot(Messages, ROOT_CONVERSATION_ID, ctx)
+          )?.messages.find((m) => m.id === id)?.to
+          const recipient = typeof to === 'number' ? await recipientName(host, to, ctx) : undefined
+          const sent = wake === false ? 'left as a note' : 'sent'
           return {
             output: [
               {
                 type: 'text',
-                text: `Message ${id} ${wake === false ? 'left as a note' : 'sent'}.`,
+                text: `Message ${id} ${sent}${recipient ? ` ${wake === false ? 'for' : 'to'} ${recipient}` : ''}.`,
               },
             ],
           }

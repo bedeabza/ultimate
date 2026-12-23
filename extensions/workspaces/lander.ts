@@ -33,6 +33,7 @@ import type { Landed, LanderEntry, LanderOutcome, QueueEntry, WorkspaceIndex } f
 import { LanderLog } from './entries.shared.ts'
 import { restartBadge, restartLine } from './restart.shared.ts'
 import { LanderReportEntry } from './refs.ts'
+import { whileHoldingLandingLock } from './landing-lock.ts'
 
 const recentSubmitCardOutcomeLimit = 50
 export async function landerPath(home: string, source: string, settings: JsonObject) {
@@ -221,7 +222,7 @@ export async function runLanderCheck(
   try {
     let exit: Awaited<ReturnType<typeof runGroup>>
     try {
-      exit = await runGroup('/bin/bash', ['-c', command], {
+      exit = await runGroup('/bin/bash', ['-c', `unset NODE_ENV\n${command}`], {
         cwd: path,
         env: { ...process.env, TMPDIR: tmp, ...(base && { ULTIMATE_LANDER_BASE: base }) },
         pidFile: join(pids, `${process.pid}-${randomUUID()}.pid`),
@@ -753,7 +754,10 @@ export function createLander(
               ) {
                 await remote(path, signal, 'fetch', '-q', settings.push, target)
                 const fetched = await git(path, 'rev-parse', 'FETCH_HEAD')
-                if (!(await contains(path, fetched, 'HEAD'))) {
+                if (
+                  !(await contains(path, fetched, 'HEAD')) &&
+                  !(await contains(path, fetched, entry.tip))
+                ) {
                   await step(run, `merging ${settings.push}/${target}`)
                   if (
                     await mergeIntoIntegration(
@@ -845,8 +849,9 @@ export function createLander(
           const { base, integrated, refs } = checkedIntegration
           await step(run, 'fast-forwarding')
           let refused: string | undefined
-          const moved = await serializeSourceWrites(source, async () => {
-            const current = await git(source, 'rev-parse', `refs/heads/${target}`)
+          const targetTip = () => git(source, 'rev-parse', `refs/heads/${target}`)
+          const fastForward = async () => {
+            const current = await targetTip()
             const replayAfterFastForward = current === integrated
             if (replayAfterFastForward) return false
             if (current !== base) return true
@@ -864,10 +869,15 @@ export function createLander(
                 )
               else await git(source, 'update-ref', `refs/heads/${target}`, integrated, base)
             } catch (error) {
+              const tipAfterRefusal = await targetTip()
+              if (tipAfterRefusal !== base) return tipAfterRefusal !== integrated
               refused = failure(error)
             }
             return false
-          })
+          }
+          const moved = await serializeSourceWrites(source, () =>
+            whileHoldingLandingLock(source, fastForward),
+          )
           if (refused)
             return fail(
               run,

@@ -92,7 +92,7 @@ export default function classify(host: ExtensionHost) {
     host.notice(`TypeSafe: ${reason}; classification paused for ${cooldownMs / 60_000} minutes`)
   }
 
-  // Pi upstream: @earendil-works/pi-coding-agent@1.10.0 src/core/model-runtime.ts — native provider registration replaces Pi's remote catalog overlay. Drop when Pi exposes that overlay to native registrations.
+  // Pi upstream: @earendil-works/pi-coding-agent@1.11.0 src/core/model-runtime.ts — native provider registration replaces Pi's remote catalog overlay. Drop when Pi exposes that overlay to native registrations.
   const builtIn = typesafeProvider()
   const classifyWithPi = builtIn.classify?.bind(builtIn)
   const auth = builtIn.auth.apiKey
@@ -205,7 +205,7 @@ export default function classify(host: ExtensionHost) {
       section('classify', async ({ agent }) => {
         if (!agent.tools.some((tool) => tool.name === 'codemode')) return undefined
         if (!(await host.modelRuntime.getAuth(providerId)))
-          return "Jev isn't set up: ask the user to add `TYPESAFE_API_KEY` in Secrets (⌘K → Secrets)."
+          return "Jev isn't set up: ask the user to add `TYPESAFE_API_KEY` in [Secrets](#open-secrets.panel)."
         return `For many small judgments, call \`models.classify({provider: 'typesafe', id: '${modelId}'}, {state, questions})\` per item and branch on the answers. Run up to 4 at once and 1000 per script; for more than 60 s, set \`// @options: {"timeout_ms": 600000}\` on the first line.`
       }),
     ],

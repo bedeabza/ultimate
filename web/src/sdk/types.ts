@@ -243,6 +243,11 @@ export interface CommandContribution {
    * though not while a dialog is open.
    */
   whileTyping?: boolean
+  /**
+   * The command only shows a place (a surface, panel, Settings section or dialog) and changes nothing, so an agent may
+   * offer it as a `#open-<id>` link the user clicks (see the `open` extension).
+   */
+  opens?: boolean
   /** Hide the command when this returns false. */
   when?(context: UltimateContext): boolean
   /** Return a promise to have its failure reported. */
@@ -306,6 +311,14 @@ export const ParkedRuns = definePoint<null, ReadonlySet<ConversationId>>('ultima
 export const RunStart = definePoint<TaskId | undefined, number | undefined>('ultimate.runStart')
 /** Whether the viewer folds work; undefined leaves existing compact contributions in control. */
 export const CompactEnabled = definePoint<null, boolean | undefined>('ultimate.compactEnabled')
+/**
+ * First-run setup (`onboarding` provides it: Get ready): `choosing` while setup has not saved a default model yet, so
+ * the model a conversation got by default is not the user's choice, and `open` reopens setup. Undefined while nothing
+ * provides it.
+ */
+export const FirstRunSetup = definePoint<null, { choosing: boolean; open: () => void }>(
+  'ultimate.firstRunSetup',
+)
 
 /** A short description of a step in the current work run. */
 export type WorkNarratorStep = {
@@ -316,6 +329,9 @@ export type WorkNarratorStep = {
   result?: string
 }
 
+/** One thinking summary the model gave in a work run, by its place among the run's thoughts. */
+export type WorkThought = { id: number; text: string }
+
 /** Work currently shown to a viewer, including its immediate fallback phase. */
 export type WorkNarratorInput = {
   conversationId: ConversationId
@@ -323,12 +339,20 @@ export type WorkNarratorInput = {
   working: boolean
   prompt?: string
   steps: readonly WorkNarratorStep[]
-  thinking?: string
+  /** The run's last thinking summaries, newest last; empty after a redacted one. */
+  thoughts: readonly WorkThought[]
   phase: string
 }
 
-/** The viewer's last narrative line, and whether a replacement is on its way. */
-export type WorkNarratorValue = { line?: string; pending?: boolean }
+/**
+ * The viewer's last narrative line, whether a replacement is on its way, and the run's last thinking summaries
+ * as prose, already scrubbed, newest last, while it works.
+ */
+export type WorkNarratorValue = {
+  line?: string
+  pending?: boolean
+  summary?: readonly WorkThought[]
+}
 
 /** Optional live narration for a work fold; never part of the stored transcript. */
 export const WorkNarrator = definePoint<WorkNarratorInput, WorkNarratorValue | undefined>(
@@ -384,14 +408,6 @@ export const TranscriptMark = definePoint<
   { conversation: ConversationId; entry: EntryId },
   JSX.Element
 >('ultimate.transcriptMark')
-/**
- * The text another conversation can follow to read message `id` of `conversation` (`codemode` provides it); a stored
- * message offers to copy it. No copy action while nothing provides it.
- */
-export const MessageReference = definePoint<
-  { conversation: ConversationId; id: EntryId },
-  string | undefined
->('ultimate.messageReference')
 
 /**
  * Where an error card can hand its report for debugging (`subagents` provides it: into @ultimate's composer, unsent):
@@ -404,14 +420,19 @@ export const ErrorReport = definePoint<
 
 /**
  * Where the composer puts a file that is not an inline image (`attachments` provides it). `upload` stores the file,
- * stops when `signal` aborts (the chip was removed), and resolves with the `path` the prompt references. Files up to
- * `maxBytes` attach, and the host keeps them `keptMs`. Without a provider only images attach.
+ * reports bytes sent through `progress`, stops when `signal` aborts (the chip was removed), and resolves with the
+ * `path` the prompt references. A file attaches when it is at most `maxBytes(file)`; `limits` says so in words
+ * ("up to 8 MB"). The host keeps files `keptMs`. Without a provider only images attach.
  */
 export const FileUpload = definePoint<
   null,
   | {
-      upload: (file: File, options: { signal: AbortSignal }) => Promise<{ path: string }>
-      maxBytes: number
+      upload: (
+        file: File,
+        options: { signal: AbortSignal; progress?: (sent: number) => void },
+      ) => Promise<{ path: string }>
+      maxBytes: (file: File) => number
+      limits: string
       keptMs: number
     }
   | undefined

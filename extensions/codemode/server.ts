@@ -92,6 +92,8 @@ export { SummaryDoc }
 export const docs = [CodemodeStoreDoc, SummaryDoc, PendingDoc]
 const terminal = { status: 'terminal', outcome: { status: 'completed', result: null } } as const
 
+type ConversationsOptions = { after?: number; limit?: number }
+
 function localReads(host: ExtensionHost, context: Context) {
   const conversations = () =>
     host.harness().commit(async (tx) => {
@@ -154,7 +156,11 @@ function localReads(host: ExtensionHost, context: Context) {
     }
     return matches
   }
-  const listed = async () => {
+  const listed = async (options?: ConversationsOptions) => {
+    const { after, limit: max } = options ?? {}
+    if (after !== undefined && (!Number.isInteger(after) || after < 0))
+      throw new Error('after must be a nonnegative integer conversation id')
+    const count = max === undefined ? undefined : limit(max)
     const harness = host.harness()
     const graph = await harness.watchTaskGraph(context)
     await graph.stop()
@@ -172,7 +178,10 @@ function localReads(host: ExtensionHost, context: Context) {
       live: graph.value.tasks,
     })
     const done = concludedWithOwners(records, ui['ext.conversations.concluded'])
-    return records.map((record) => {
+    const matching = after === undefined ? records : records.filter((record) => record.id > after)
+    const window =
+      count === undefined ? matching : matching.toSorted((a, b) => b.id - a.id).slice(0, count)
+    return window.map((record) => {
       const summary = summaries.get(record.id)
       return {
         ...record,
@@ -190,7 +199,7 @@ function localReads(host: ExtensionHost, context: Context) {
   }
   return {
     system: () => host.system(),
-    conversations: () => listed(),
+    conversations: ([options]) => listed(options as ConversationsOptions | undefined),
     entries: ([conversation, options]) => entries(conversation, options as EntriesOptions),
     search: ([text, options]) => search(text, options as SearchOptions),
     trace: ([query]) => host.trace.query(query ?? {}),
@@ -250,45 +259,44 @@ function helpers(host: ExtensionHost): Helper[] {
       }
       return localReads(host, context)[op](args)
     }
+  const localOnly = (
+    name: string,
+    summary: string,
+    execute: Helper['execute'],
+    hint = '',
+  ): Helper => ({
+    name,
+    summary,
+    execute: (args, conversation, context) => {
+      if (args.some((arg) => arg && typeof arg === 'object' && 'project' in arg))
+        throw new Error(
+          `ultimate.${name}() reads only this project and takes no project option${hint}; reads that take { project } are ${READS.join(', ')}`,
+        )
+      return execute(args, conversation, context)
+    },
+  })
   return [
     {
       name: 'system',
       summary: '(options?) — host, process and build',
       execute: read('system', 0),
     },
-    {
-      name: 'projects',
-      summary: '() — known projects and URLs',
-      execute: () => host.projects(),
-    },
-    {
-      name: 'uiState',
-      summary: '() — root UI state',
-      execute: (_args, _conversation, context) => host.uiState(context),
-    },
-    {
-      name: 'extensions',
-      summary: '() — facets, tools and load errors',
-      execute: () => host.extensions(),
-    },
-    {
-      name: 'catalogue',
-      summary: '() — extension API dependencies',
-      execute: () => host.catalogue(),
-    },
-    {
-      name: 'apis',
-      summary: '() — extension contract summaries',
-      execute: () => apiSummaries(host.extensions()),
-    },
-    {
-      name: 'api',
-      summary: '(name) — extension contract source',
-      execute: ([name]) => {
-        if (typeof name !== 'string' || !name) throw new Error('name must be nonempty')
-        return apiSource(host.extensions(), name)
-      },
-    },
+    localOnly('projects', '() — known projects and URLs', () => host.projects()),
+    localOnly('uiState', '() — root UI state', (_args, _conversation, context) =>
+      host.uiState(context),
+    ),
+    localOnly(
+      'extensions',
+      '() — facets, tools and load errors',
+      () => host.extensions(),
+      "; for another project's extensions read (await ultimate.system({ project })).extensions",
+    ),
+    localOnly('catalogue', '() — extension API dependencies', () => host.catalogue()),
+    localOnly('apis', '() — extension contract summaries', () => apiSummaries(host.extensions())),
+    localOnly('api', '(name) — extension contract source', ([name]) => {
+      if (typeof name !== 'string' || !name) throw new Error('name must be nonempty')
+      return apiSource(host.extensions(), name)
+    }),
     {
       name: 'trace',
       summary: '(query?) — recorded calls',
@@ -302,13 +310,13 @@ function helpers(host: ExtensionHost): Helper[] {
     {
       name: 'conversations',
       summary:
-        '(options?) — stored conversations; busy tracks own foreground work, underway includes owned subagents and background work',
+        '(options?) — stored conversations; after is an exclusive id, limit takes the newest rows; busy tracks own foreground work, underway includes owned subagents and background work',
       execute: read('conversations', 0),
     },
     {
       name: 'entries',
       summary:
-        '(conversationId, options?) — conversation history: an array of entries, newest first ({ id, kind, role?, text?, data? }); data, when present, is a JSON string cut at 500 characters unless full: true',
+        "(conversationId, options?) — conversation history: an array of entries, newest first ({ id, kind, role?, tool?, text?, tools?, cost?, data? }): tool calls, results and each turn's cost included; data, when present, is a JSON string cut at 500 characters. full: true returns stored records instead, with messages under model and no text",
       execute: read('entries', 1),
     },
     {
@@ -316,20 +324,12 @@ function helpers(host: ExtensionHost): Helper[] {
       summary: '(text, options?) — case-sensitive history search',
       execute: read('search', 1),
     },
-    {
-      name: 'taskGraph',
-      summary: '() — live tasks and owners',
-      execute: async (_args, _conversation, context) => {
-        const graph = await host.harness().watchTaskGraph(context)
-        await graph.stop()
-        return graph.value
-      },
-    },
-    {
-      name: 'models',
-      summary: '() — model metadata',
-      execute: () => host.models(),
-    },
+    localOnly('taskGraph', '() — live tasks and owners', async (_args, _conversation, context) => {
+      const graph = await host.harness().watchTaskGraph(context)
+      await graph.stop()
+      return graph.value
+    }),
+    localOnly('models', '() — model metadata', () => host.models()),
     {
       name: 'agents',
       summary: '(options?) — agent definitions and errors',
@@ -429,7 +429,7 @@ export default function codemode(host: ExtensionHost) {
   const reference = ultimateHelpers
     .map(({ name, summary }) => `- ultimate.${name}${summary}`)
     .join('\n')
-  // Pi upstream: @earendil-works/pi-durable@1.10.0 src/codemode/codemode.ts — CodemodeToolOptions.globals is @internal. Drop when Pi exports host globals for code mode.
+  // Pi upstream: @earendil-works/pi-durable@1.11.0 src/codemode/codemode.ts — CodemodeToolOptions.globals is @internal. Drop when Pi exports host globals for code mode.
   const pi = createCodemodeExtension({ sandbox, models: true, globals })
   const piSection = pi.sections![0]
   const actionTool = defineTool({
@@ -686,10 +686,10 @@ export default function codemode(host: ExtensionHost) {
         return [
           'Use codemode for dependent/parallel calls, filtered results or introspection; single calls use tools directly.' +
             ' Only text(), image() and return values enter context; filter to concise findings.' +
-            ' Discover extension contracts with ultimate.apis() and read one with ultimate.api(name); act on them through tools.action({extension, action, args}).' +
+            ' Discover extension contracts with await ultimate.apis() and read one with await ultimate.api(name); act on them through await tools.action({extension, action, args}).' +
             ' A subagent started from a script runs in the background; wait for it at top level.',
           `A script makes at most ${MAX_MODEL_CALLS} models.classify/generateImages calls; its result ends with a usage line. A script resumes after a restart; keep long-run progress with store() so a later call can continue.`,
-          `Globals over the whole harness (each result is journaled):\n${reference}\nTo change any of it: \`tools.action\` calls every action the UI calls, \`tools.setDoc\` replaces a document and \`tools.sql\` runs SQL on the live database.\nFull signatures: \`${join(host.ultimateRoot, 'extensions/codemode/README.md')}\` (Introspection).`,
+          `Globals over the whole harness (all return promises; each result is journaled):\n${reference}\nTo change any of it: \`tools.action\` calls every action the UI calls, \`tools.setDoc\` replaces a document and \`tools.sql\` runs SQL on the live database.\nFull signatures: \`${join(host.ultimateRoot, 'extensions/codemode/README.md')}\` (Introspection).`,
           sameTools,
           scriptOnly,
         ]

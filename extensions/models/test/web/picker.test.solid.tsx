@@ -104,14 +104,20 @@ beforeEach(async () => {
     return Response.json({ result: null })
   })
   store.setUi({ dialogs: {} })
-  store.show(undefined)
+  store.show(1 as never)
   store.start()
   harness.sources[0].open()
   await store.refreshModels()
   await sync()
-  server.of()!.send('view', view(1, 'atlas', 'off'))
+  server.of(1)!.send('view', view(1, 'atlas', 'off'))
   await sync()
 })
+
+const mounted = async (conversation = 1) => {
+  await sync()
+  server.of(conversation)!.send('doc', { kind: 'models.family', value: null })
+  await sync()
+}
 
 afterEach(() => {
   store.stop()
@@ -151,7 +157,7 @@ it('keeps the picked effort pending across closing the popover, then shows its f
     typeof url === 'string' && url.endsWith('/configure') ? pending.promise : respond(url, init),
   )
   const page = renderSolid(() => <ModelControl />)
-  await sync()
+  await mounted()
   expect(await act('Model and thinking', 'setOpen', true)).toMatchObject({ ok: true })
   const level = (name: string) =>
     page.querySelector<HTMLButtonElement>(`[aria-label="${name} effort"]`)!
@@ -180,7 +186,7 @@ it('lets an agent pick a model and a family by name, recording both writes as th
       <ModelPicker />
     </>
   ))
-  await sync()
+  await mounted()
   expect(await act('Model and thinking', 'setOpen', true)).toMatchObject({ ok: true })
   await expectDistinctAgentNames(agent)
   expect(await act('Pick another model', 'press')).toMatchObject({ ok: true })
@@ -219,13 +225,25 @@ it('lets an agent pick a model and a family by name, recording both writes as th
   ])
 })
 
+it('shows the active model when the recorded family points elsewhere', async () => {
+  const page = renderSolid(() => <ModelControl />)
+  await sync()
+  server.of(1)!.send('doc', { kind: 'models.family', value: { name: 'Review' } })
+  await sync()
+  const trigger = () => page.querySelector('[aria-label="Model and thinking"]')!.textContent
+  expect(trigger()).toContain('Review')
+  server.of(1)!.send('view', view(1, 'orion', 'high'))
+  await sync()
+  expect(trigger()).toContain('orion')
+})
+
 it('names a model its provider no longer lists and switches to its family’s model only on a click', async () => {
   // ultimate-v2, 2026-12-03: after a gateway rename the picker put a ✓ on the family while the conversation still held
   // the dead model, so nothing showed what to fix.
   const page = renderSolid(() => <ModelControl />)
   await sync()
-  server.of()!.send('view', view(1, 'renamed-away', 'high'))
-  server.of()!.send('doc', { kind: 'models.family', value: { name: 'Review' } })
+  server.of(1)!.send('view', view(1, 'renamed-away', 'high'))
+  server.of(1)!.send('doc', { kind: 'models.family', value: { name: 'Review' } })
   await sync()
   const trigger = page.querySelector('[aria-label="Model and thinking"]')!
   expect(trigger.getAttribute('title')).toBe('renamed-away')
@@ -264,6 +282,8 @@ it('targets the side chat from thinking controls and the picker, including after
   try {
     await sync()
     server.of(side, true)!.send('view', view(side, 'orion', 'low'))
+    await sync()
+    server.of(side)!.send('doc', { kind: 'models.family', value: null })
     await sync()
     expect(container.querySelector('[aria-label="Model and thinking"]')?.textContent).toBe('orion')
     expect(await act('Model and thinking', 'setOpen', true)).toMatchObject({ ok: true })
@@ -342,7 +362,7 @@ it('a pick kept outside any conversation offers only families and writes through
       <ModelPicker />
     </>
   ))
-  await sync()
+  await mounted()
   const chip = () => container.querySelector('[aria-label="Next model"]')
   expect(chip()?.textContent).toContain('orion·low')
   expect(await act('Next model', 'setOpen', true)).toMatchObject({ ok: true })

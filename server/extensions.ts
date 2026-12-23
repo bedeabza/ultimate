@@ -7,7 +7,12 @@ import type {
 } from '@earendil-works/pi-durable'
 import { readFile, realpath } from 'node:fs/promises'
 import { existsSync, lstatSync, watch as watchDirectory } from 'node:fs'
-import { compareExtensions, discoverExtensions, webFacet } from '../lib/discovery.ts'
+import {
+  compareExtensions,
+  discoverExtensions,
+  reactFacetRemoved,
+  webFacet,
+} from '../lib/discovery.ts'
 import {
   decisionRoot,
   projectSetup,
@@ -63,7 +68,6 @@ export type ExtensionHost = Pick<
   | 'restart'
   | 'hold'
   | 'release'
-  | 'v2Migration'
 > & {
   access: Pick<Access, 'allow'>
   notice(message: string, options?: { untilSecretSet?: string }): void
@@ -477,7 +481,6 @@ export async function loadExtensions(
     scanSubmissions: (query, limit, cursor, caller) =>
       host.scanSubmissions(query, limit, cursor, caller),
     sql: (statements) => host.sql(statements),
-    v2Migration: () => host.v2Migration(),
     models: () => host.models(),
     skills: (cwd) => host.skills(cwd),
     restart: async (approved, options) =>
@@ -629,6 +632,7 @@ export async function loadExtensions(
       }
     }
     const folders = winners.map((winner) => winner.name)
+    const opened: string[] = []
     const settings = winners.settings
     diagnostics = [
       ...settings.notices,
@@ -674,6 +678,9 @@ export async function loadExtensions(
       let readme: string | undefined
       if (files.includes('README.md'))
         readme = (await readFile(join(path, 'README.md'), 'utf8')).trim().split(/\n\s*\n/)[0]
+      const facet = webFacet(files)
+      const webError = enabled && facet === 'web.tsx' ? reactFacetRemoved : undefined
+      if (webError && !previous?.web?.error) notice(`Extension ${name}: ${webError}`)
       const record: ExtensionInfo = {
         name,
         path,
@@ -686,7 +693,8 @@ export async function loadExtensions(
         actions: Object.keys(actions.get(name) ?? {}),
         events: (await contractOutline({ name, path, enabled })).events,
         readme,
-        facets: { server: files.includes('server.ts'), web: webFacet(files) !== undefined },
+        facets: { server: files.includes('server.ts'), web: facet !== undefined },
+        ...(webError ? { web: { error: webError } } : {}),
         ...(previous?.server ? { server: previous.server } : {}),
       }
       if (enabled && record.facets.server && (!servers || servers.has(name)) && heldForNewCore()) {
@@ -788,12 +796,7 @@ export async function loadExtensions(
       if (!enabled) host.builds.remove(name)
       records.set(name, record)
       targets.set(name, target)
-      if (open && replaced)
-        await Promise.all(
-          [...openers].flatMap(([callback, owner]) =>
-            owner === name ? [runOpener(callback)] : [],
-          ),
-        )
+      if (replaced) opened.push(name)
     }
     for (const name of records.keys()) {
       if (!folders.includes(name)) {
@@ -804,6 +807,12 @@ export async function loadExtensions(
         host.builds.remove(name)
       }
     }
+    if (open)
+      await Promise.all(
+        [...openers].flatMap(([callback, owner]) =>
+          opened.includes(owner) ? [runOpener(callback)] : [],
+        ),
+      )
     host.builds.refresh(winners.map(({ name, enabled }) => [name, enabled]))
     const missing = new Set(apis.missing())
     for (const message of missing) if (!missingApis.has(message)) notice(message)

@@ -52,7 +52,7 @@ import { Branch } from '../../lineage/api.ts'
 import { Standing, Subagents } from '../../subagents/api.ts'
 import { BackgroundGroups, PendingWork } from '../../coding-tools/api.ts'
 import { landingPending, Workspaces } from '../../workspaces/workspaces.ts'
-import { concludedIn, concludedOnceIn, ownerIn } from '../../conversations/projection.ts'
+import { concludedIn, ownerIn } from '../../conversations/projection.ts'
 import { Concluded, Thread } from '../../conversations/api.ts'
 import { UiState } from '../../../shared/ui-state.ts'
 
@@ -185,7 +185,7 @@ async function fixture(sendGate?: {
               git: async () => '',
             }
           : name === 'conversations'
-            ? { concludedIn, concludedOnceIn, ownerIn }
+            ? { concludedIn, ownerIn }
             : name === 'lineage'
               ? {
                   historyBeforeCall: (api: Parameters<typeof historyBeforeCall>[1], ctx: Context) =>
@@ -485,6 +485,9 @@ it('records a one-way input answer without returning it to the sender', async ()
 })
 it('leaves a note with wake: false, starting no run in the recipient', async () => {
   const f = await fixture()
+  await f.opened.harness.commit(async (tx) => {
+    ;(await tx.doc(Metadata, f.recipient.id)).title = 'Schema work'
+  }, context)
   await f.send(`#${f.recipient.id}`, 'Heads-up', { wake: false })
   await until(async () => (await f.log())!.messages[0]?.state === 'delivered')
   const view = await f.recipient.context(context)
@@ -495,7 +498,10 @@ it('leaves a note with wake: false, starting no run in the recipient', async () 
   const results = (await f.opened.root.context(context)).entries.filter(
     (e) => e.kind === 'pi.tool-result',
   )
-  expect(JSON.stringify(results.at(-1)?.model)).toContain('Message 1 left as a note.')
+  // The result names the recipient, so a message to the wrong #id shows at once.
+  expect(JSON.stringify(results.at(-1)?.model)).toContain(
+    `Message 1 left as a note for #${f.recipient.id} · Schema work.`,
+  )
 })
 async function worker(f: Awaited<ReturnType<typeof fixture>>) {
   const agent = await f.opened.root.agent(context)
@@ -713,19 +719,13 @@ it('lets an ownerless conversation without a parent or starter message the user'
     { from: f.recipient.id, to: 'user', text: 'Design ready', state: 'delivered' },
   ])
 })
-it('resolves and lists a standing address', async () => {
+it('resolves a standing address', async () => {
   const f = await fixture()
   await f.send('@scout')
   await until(async () => (await f.log())?.messages[0]?.state === 'delivered')
   expect((await f.log())!.messages).toMatchObject([
     { to: f.recipient.id, state: 'delivered', reply: false },
   ])
-  await f.opened.harness.commit(async (tx) => {
-    ;(await tx.doc(Standing, ROOT_CONVERSATION_ID)).scout = f.recipient.id
-  }, context)
-  expect(await actions.addresses({}, f.action())).toMatchObject({
-    agents: [{ name: 'scout', description: 'Search', id: f.recipient.id }],
-  })
 })
 it('delivers to a retired standing agent by id without refreshing it', async () => {
   const f = await fixture()
@@ -1111,7 +1111,7 @@ import { landingPending, Workspaces } from ${JSON.stringify(resolve('extensions/
 export default (host) => {
   host.implement(SubagentsApi, { residents: async () => [] })
   host.implement(WorkspacesApi, { doc: Workspaces, landingPending, settleLanded: async () => {}, get: async () => undefined })
-  host.implement(ConversationsApi, { concludedIn: async () => new Set(), concludedOnceIn: async () => new Set(), ownerIn: async (_tx, id) => id })
+  host.implement(ConversationsApi, { concludedIn: async () => new Set(), ownerIn: async (_tx, id) => id })
   return { name: 'core-stand-ins' }
 }
 `,
@@ -2086,7 +2086,7 @@ it("leaves an open branch's answer to direct typed user chat as a note, while ca
     (await placed(f, 1, cardReply.id))?.input,
   ]).toEqual([expect.objectContaining({ delivery: 'followUp' }), true])
 })
-it("leaves a concluded branch's answers to the user talking in it as notes, and still reports the starter's work", async () => {
+it("leaves a concluded branch's answers to the user talking in it as notes, and reports the starter's work and card answers", async () => {
   // A user kept talking to three branches @ultimate had concluded: typing reopened each one, every answer woke
   // @ultimate, and @ultimate concluded the branch again, once aborting the answer the user was waiting for.
   const f = await fixture()
@@ -2094,7 +2094,6 @@ it("leaves a concluded branch's answers to the user talking in it as notes, and 
   await f.opened.harness.commit(async (tx) => {
     const ui = await tx.doc(UiState, ROOT_CONVERSATION_ID)
     ui['ext.conversations.concluded'] = [b.id]
-    ui['ext.conversations.concludedAt'] = { [b.id]: Date.now() }
   }, context)
   // The user's input reopens it, as the conversations extension's beforeInput hook does.
   await f.opened.harness.commit(async (tx) => {
@@ -2127,7 +2126,7 @@ it("leaves a concluded branch's answers to the user talking in it as notes, and 
   await (await b.branch.submit({ type: 'input', content: 'Retry' }, context)).wait(context)
   await b.settled()
   expect((await b.from()).at(-1)).toMatchObject({ to: 1, text: 'Answer: Retry', report: true })
-  // Unlike an open branch, a card answer in a once-concluded branch stays a quiet note.
+  // A card answer in a reopened branch reports and wakes the starter, as in a branch never concluded (#1534028).
   await b.later(
     'SEND ' +
       JSON.stringify({
@@ -2139,12 +2138,20 @@ it("leaves a concluded branch's answers to the user talking in it as notes, and 
   const question = (await f.log())!.messages.find((m) => m.from === b.id && m.to === 'user')!
   await f.service().answer(question.id, 'Q: More?\nA: No', context)
   await b.settled()
-  const cardReply = (await b.from()).findLast((m) => m.to === 1)!
-  expect(cardReply.report).toBeUndefined()
+  const answered = (await f.log())!.messages.find((m) => m.from === 'user' && m.re === question.id)!
+  const cardReplies = (await b.from()).filter((m) => m.to === 1 && m.id > answered.id)
+  expect(cardReplies).toEqual([expect.objectContaining({ report: true })])
   expect([
-    (await placed(f, 1, cardReply.id))?.data,
-    (await placed(f, 1, cardReply.id))?.input,
-  ]).toEqual([expect.objectContaining({ delivery: 'note' }), undefined])
+    (await placed(f, 1, cardReplies[0].id))?.data,
+    (await placed(f, 1, cardReplies[0].id))?.input,
+  ]).toEqual([expect.objectContaining({ delivery: 'followUp' }), true])
+  const pointer = (
+    await (await f.opened.harness.conversation(ROOT_CONVERSATION_ID, context))!.context(context)
+  ).entries.find(
+    (e) => e.kind === 'board.answered' && (e.data as { message?: number }).message === question.id,
+  )
+  expect(pointer).toBeDefined()
+  expect(pointer!.input).toBeUndefined()
 })
 it("places a branch's one-way message to its starter as a note", async () => {
   const f = await fixture()

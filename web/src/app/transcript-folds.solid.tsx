@@ -2,8 +2,9 @@ import type { ConversationId, EntryRecord, LiveState, ToolSlot } from '@earendil
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { ChevronRight } from '@lucide/solid'
 import { cn } from 'cn'
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, flush, For, Show, untrack } from 'solid-js'
 
+import { Button } from '@/components/ui/button.solid.tsx'
 import { Shimmer } from '@/components/ai/shimmer.solid.tsx'
 import { ToolStatusIcon } from '@/components/ai/tool.solid.tsx'
 import {
@@ -22,6 +23,7 @@ import {
   useNow,
   WorkNarrator,
 } from '../sdk/hooks.ts'
+import type { WorkThought } from '../sdk/hooks.ts'
 import { Contribution, useProvided } from '../sdk/contribution.solid.tsx'
 import { compactRows, partialIsWorkOnly, partKey, partsOf, summarizeWorkRun } from './compact.ts'
 import type { ActiveStep, CompactPart, WorkRun } from './compact.ts'
@@ -40,11 +42,91 @@ export const itemKey = (item: Item) => ('work' in item ? item.key : partKey(item
 
 const noSlots = new Map<string, ToolSlot>()
 const tuckMs = 220
+const easedMove = {
+  duration: 450,
+  easing: 'cubic-bezier(0.4, 0, 0.1, 1)',
+  composite: 'add',
+} as const
+const wordFadeStepMs = 12
+const longestFadeStaggerMs = 160
+const noThoughts: readonly WorkThought[] = []
 
 type SlotStep = { key: string; step?: ActiveStep; done?: boolean }
 type Slot = SlotStep & { previous?: SlotStep }
 
-function StepLine(props: { step?: ActiveStep; done?: boolean }) {
+const wordsOf = (text: string) => text.match(/\S+\s*/g) ?? []
+
+function FadingWords(props: { text: string }) {
+  const arrival = createMemo<{ words: readonly string[]; shown: number }>((previous) => ({
+    words: wordsOf(props.text),
+    shown: previous?.words.length ?? 0,
+  }))
+  const fadeDelay = (index: number) => {
+    const { words, shown } = untrack(arrival)
+    const step = Math.min(wordFadeStepMs, longestFadeStaggerMs / (words.length - shown))
+    return `${Math.round((index - shown) * step)}ms`
+  }
+  return (
+    <For each={arrival().words} keyed={false}>
+      {(word, index) => (
+        <span class="animate-fade-in" style={{ 'animation-delay': fadeDelay(index) }}>
+          {word()}
+        </span>
+      )}
+    </For>
+  )
+}
+
+function ThinkingSummary(props: { thoughts: readonly WorkThought[] }) {
+  let view!: HTMLDivElement
+  let lines!: HTMLDivElement
+  let newest: { line: HTMLElement; fromEnd: number } | undefined
+  let height: number | undefined
+  const fromEnd = (line: HTMLElement) => lines.offsetHeight - line.offsetTop
+  createEffect(
+    () => props.thoughts,
+    () => {
+      const risen = newest?.line.isConnected ? fromEnd(newest.line) - newest.fromEnd : 0
+      const rolled = Math.min(risen, lines.offsetHeight - view.offsetHeight)
+      const line = lines.lastElementChild as HTMLElement | null
+      newest = line ? { line, fromEnd: fromEnd(line) } : undefined
+      const grown = view.offsetHeight - (height ?? view.offsetHeight)
+      height = view.offsetHeight
+      if (reducedMotion()) return
+      if (rolled > 0)
+        lines.animate([{ transform: `translateY(${rolled}px)` }, { transform: 'none' }], easedMove)
+      if (grown > 0)
+        view.animate([{ marginBottom: `${-grown}px` }, { marginBottom: '0px' }], easedMove)
+    },
+  )
+  return (
+    <div class="border-l border-brand/50 pl-3" data-ui="live-work-summary">
+      <div
+        class="flex max-h-[5lh] flex-col justify-end overflow-hidden [mask-image:linear-gradient(to_top,black_4lh,transparent_5lh)] text-[0.8125rem] leading-5"
+        ref={view}
+      >
+        <div class="relative" ref={lines}>
+          <For each={props.thoughts} keyed={(thought) => thought.id}>
+            {(thought) => (
+              <p
+                class={cn(
+                  'break-words whitespace-pre-line transition-colors duration-300',
+                  thought().id === props.thoughts.at(-1)?.id
+                    ? 'text-foreground/90'
+                    : 'text-muted-foreground/70',
+                )}
+              >
+                <FadingWords text={thought().text} />
+              </p>
+            )}
+          </For>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function StepLine(props: { step?: ActiveStep; done?: boolean; summarized?: boolean }) {
   const extensions = useExtensions()
   const line = createMemo(() => {
     const name = props.step?.toolCall?.name
@@ -69,7 +151,7 @@ function StepLine(props: { step?: ActiveStep; done?: boolean }) {
             when={step().kind === 'tool'}
             fallback={
               <span class="min-w-0 truncate italic">
-                {step().detail || (props.done ? 'reasoned' : 'reasoning…')}
+                {(!props.summarized && step().detail) || (props.done ? 'reasoned' : 'reasoning…')}
               </span>
             }
           >
@@ -138,7 +220,7 @@ export function WorkRow(props: {
     working: props.conversationId !== undefined && props.working,
     prompt: props.prompt,
     steps: summary().steps,
-    thinking: summary().thinking,
+    thoughts: summary().thoughts,
     phase: summary().phase,
   }))
   const slot = createMemo<Slot>((previous) => {
@@ -156,18 +238,33 @@ export function WorkRow(props: {
   const phase = createMemo<string>((previous) =>
     props.working ? (summary().activeStep?.phase ?? 'Thinking') : (previous ?? summary().phase),
   )
-  const [tucking, setTucking] = createSignal(false)
   const working = createMemo(() => props.working)
+  const [settled, setSettled] = createSignal(untrack(() => !props.working))
   createEffect(working, (still, was) => {
-    if (still) {
-      setTucking(false)
+    if (still || !was || reducedMotion()) {
+      setSettled(!still)
       return undefined
     }
-    if (!was || reducedMotion()) return undefined
-    setTucking(true)
-    return deadline(tuckMs, () => setTucking(false))
+    return deadline(tuckMs, () => setSettled(true))
   })
-  const live = () => props.working || tucking()
+  const live = () => working() || !settled()
+  const tucking = () => !working() && !settled()
+  const thought = createMemo<readonly WorkThought[] | undefined>((previous) =>
+    props.working ? narrative()?.summary : tucking() ? previous : undefined,
+  )
+  let header!: HTMLButtonElement
+  let footer!: HTMLButtonElement
+  let liveLine!: HTMLDivElement
+  const collapseKeeping = (from: Element, to: Element) => {
+    const scroll = scrollParent(header)
+    const target = Math.min(
+      from.getBoundingClientRect().bottom,
+      scroll?.getBoundingClientRect().bottom ?? Infinity,
+    )
+    props.onOpenChange(false)
+    flush()
+    if (scroll) scroll.scrollTop += to.getBoundingClientRect().bottom - target
+  }
   const where = () =>
     props.runKey === 'work-after:start'
       ? 'at start'
@@ -185,6 +282,7 @@ export function WorkRow(props: {
           !props.open && 'after:absolute after:inset-0 after:z-10',
         )}
         data-ui="transcript-meta"
+        ref={header}
       >
         <span class="relative flex size-3 shrink-0 items-center justify-center">
           <Show when={props.working && !props.open}>
@@ -239,7 +337,7 @@ export function WorkRow(props: {
         </Show>
       </CollapsibleTrigger>
       <CollapsibleContent
-        class="mt-3 ml-[5px] flex flex-col gap-3 border-l border-border/70 pl-3"
+        class="relative mt-3 ml-[5px] flex flex-col gap-3 border-l border-border/70 pl-3 transition-colors has-[[data-ui=work-collapse]:hover]:border-muted-foreground/60"
         data-ui="transcript-steps"
       >
         <For each={props.run.work} keyed={partKey}>
@@ -267,6 +365,16 @@ export function WorkRow(props: {
             />
           )}
         </Show>
+        <Button
+          aria-label={`Collapse work ${props.label ?? where()}`}
+          class="absolute inset-y-0 -left-[6.5px] h-auto w-3 items-end rounded-sm p-0 pb-1 has-[>svg]:px-0 text-muted-foreground/70 hover:bg-transparent hover:text-muted-foreground focus-visible:text-muted-foreground focus-visible:ring-0 dark:hover:bg-transparent"
+          data-ui="work-collapse"
+          ref={footer}
+          onClick={() => collapseKeeping(footer, header)}
+          variant="ghost"
+        >
+          <ChevronRight aria-hidden="true" class="size-3 -rotate-90 bg-background" />
+        </Button>
       </CollapsibleContent>
       <Show when={live()}>
         <div
@@ -289,7 +397,7 @@ export function WorkRow(props: {
                         aria-hidden="true"
                         class="absolute inset-0 flex min-w-0 animate-step-out items-center gap-1.5 motion-reduce:hidden"
                       >
-                        <StepLine done step={previous.step} />
+                        <StepLine done step={previous.step} summarized={!!thought()} />
                       </div>
                     )}
                   </Show>
@@ -299,18 +407,26 @@ export function WorkRow(props: {
                         class="absolute inset-0 flex min-w-0 animate-step-in items-center gap-1.5"
                         data-step={key}
                       >
-                        <StepLine done={slot().done} step={slot().step} />
+                        <StepLine done={slot().done} step={slot().step} summarized={!!thought()} />
                       </div>
                     )}
                   </Show>
                 </div>
               </div>
             </Show>
-            <div class="flex h-6 min-w-0 items-center gap-2 border-l border-brand/50 pl-3">
+            <div
+              class={cn(
+                'flex h-6 min-w-0 items-center gap-2 border-l border-brand/50 pl-3',
+                props.open && 'cursor-pointer',
+              )}
+              onClick={() => props.open && collapseKeeping(liveLine, liveLine)}
+              ref={liveLine}
+              role="presentation"
+            >
               <span class="shrink-0 rounded-full bg-brand/12 px-1.5 text-[0.6563rem] leading-4 font-medium text-brand">
                 {phase()}
               </span>
-              <Show when={narrative()?.line} keyed>
+              <Show when={(props.open || !thought()) && narrative()?.line} keyed>
                 {(line) => (
                   <span class="min-w-0 animate-fade-in truncate text-[0.8125rem] text-foreground/90">
                     {line}
@@ -318,11 +434,20 @@ export function WorkRow(props: {
                 )}
               </Show>
             </div>
+            <Show when={!props.open && props.runKey} keyed>
+              {(_run) => <ThinkingSummary thoughts={thought() ?? noThoughts} />}
+            </Show>
           </div>
         </div>
       </Show>
     </Collapsible>
   )
+}
+
+const scrollParent = (element: Element) => {
+  for (let parent = element.parentElement; parent; parent = parent.parentElement)
+    if (/auto|scroll/.test(getComputedStyle(parent).overflowY)) return parent
+  return undefined
 }
 
 const neverKeep = () => false

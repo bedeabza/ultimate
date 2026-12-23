@@ -26,7 +26,7 @@ import { inProcess, isAborted, keepLast } from '../../lib/errors.shared.ts'
 import { deadline } from '../../lib/timers.shared.ts'
 import { openSettings, settingsSection } from '../settings/ui.solid.tsx'
 import { NarrateAction } from './refs.ts'
-import { sanitizeNarratorRequest } from './scrub.shared.ts'
+import { proseOf, sanitizeNarratorRequest } from './scrub.shared.ts'
 
 const enabledState = () => useExtensionUiState('enabled', true)
 const narratorState = () => useExtensionUiState('narrator', true)
@@ -36,7 +36,8 @@ const [lineVersion, bumpLineVersion] = createRoot(() => createSignal(0))
 
 const keyOf = ({ conversationId, runKey }: WorkNarratorInput) => `${conversationId}:${runKey}`
 
-function trigger({ runKey, steps, thinking }: WorkNarratorInput) {
+function trigger({ runKey, steps, thoughts }: WorkNarratorInput) {
+  const thinking = thoughts.at(-1)?.text
   const last = steps.at(-1)
   if (!last && (thinking?.trim().length ?? 0) < 30) return undefined
   const bucket = Math.floor((thinking?.length ?? 0) / 120)
@@ -56,6 +57,14 @@ function useWorkNarrator(input: Accessor<WorkNarratorInput>) {
   const visible = createMemo(() => enabled() && narrator())
   const key = createMemo(() => keyOf(input()))
   const active = createMemo(() => (visible() && input().working ? key() : undefined))
+  const summary = createMemo(() => {
+    const { working, thoughts } = input()
+    if (!visible() || !working) return undefined
+    const prose = thoughts
+      .map(({ id, text }) => ({ id, text: proseOf(text) }))
+      .filter(({ text }) => text)
+    return prose.length ? prose : undefined
+  })
   const [live, setLive] = createSignal<{ key: string; line: string }>()
   let noModelRunKey: string | undefined
   const owner = getOwner()
@@ -75,6 +84,7 @@ function useWorkNarrator(input: Accessor<WorkNarratorInput>) {
         const wait = createMemo(() => {
           const digest = fingerprint()
           const last = sent()
+          if (summary() && (last || settledLines.has(run))) return undefined
           if (!digest || run === noModelRunKey || last?.pending || last?.fingerprint === digest)
             return undefined
           return last ? Math.max(0, last.startedAt + 4500 - Date.now()) : 600
@@ -84,13 +94,13 @@ function useWorkNarrator(input: Accessor<WorkNarratorInput>) {
           const digest = fingerprint()
           if (!digest) return
           const startedAt = Date.now()
-          const { conversationId, runKey, phase, prompt, steps, thinking } = input()
+          const { conversationId, runKey, phase, prompt, steps, thoughts } = input()
           const payload = sanitizeNarratorRequest({
             runKey,
             phase,
             prompt,
             steps,
-            thinking,
+            thinking: thoughts.at(-1)?.text,
             previousLine: settledLines.get(run),
           })
           const previousFingerprint = sent()?.fingerprint ?? ''
@@ -143,7 +153,7 @@ function useWorkNarrator(input: Accessor<WorkNarratorInput>) {
     lineVersion()
     const latest = live()
     const line = active() && latest?.key === key() ? latest.line : settledLines.get(key())
-    return line ? { line } : undefined
+    return line || summary() ? { line, summary: summary() } : undefined
   })
 }
 
@@ -171,7 +181,8 @@ function Settings() {
         <span class="flex flex-col gap-0.5">
           <span class="text-[0.7813rem]">Live work summary</span>
           <span class="text-[0.7188rem] leading-snug text-muted-foreground/80">
-            A small model writes one line about what the agent is doing while it works.
+            Shows the agent's thinking summary while it works, or a line a small model writes when
+            there is none.
           </span>
         </span>
         <Switch
@@ -193,7 +204,6 @@ export default defineWebExtension({
       'workspace',
       'restart',
       'shell',
-      (call) => call.name === 'message' && call.arguments?.to === 'user',
       (call) =>
         call.name === 'goal' && (call.arguments as { action?: unknown })?.action === 'propose',
     ],
@@ -248,6 +258,7 @@ export default defineWebExtension({
     {
       id: 'compact-transcript.settings',
       title: 'Compact transcript settings…',
+      opens: true,
       run: () => openSettings('compact-transcript'),
     },
   ],

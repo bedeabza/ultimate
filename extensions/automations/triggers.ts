@@ -5,14 +5,16 @@ import { onCommit } from '../../lib/commits.ts'
 import { AgentDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import type { EventRecord } from '../../shared/events.ts'
-import { Answered, Compacted, ContextUsageDoc, ConversationsApi } from '../conversations/api.ts'
+import { Answered, Compacted, ContextUsageDoc } from '../conversations/api.ts'
 import { Branched } from '../lineage/api.ts'
 import { LoginChanged } from '../models/api.ts'
 import { CheckRan, SubmissionLanded } from '../workspaces/api.ts'
 import type { Trigger } from './api.ts'
 import type { ContextUsage } from '../conversations/api.ts'
 import { Standing, SubagentsApi } from '../subagents/api.ts'
-import { EVERY_AGENT, HISTORY, nudgeText } from './describe.shared.ts'
+import { HISTORY, NUDGE, nudgePrompt } from './describe.shared.ts'
+import { clearPrompt, showPrompt } from './prompts.ts'
+import { compactsAt, harnessCompaction } from '../../lib/compaction.ts'
 import type { Automations as Ledger } from './server.ts'
 import type { Automation, TriggerEvent } from './types.shared.ts'
 import { STANDING } from './types.shared.ts'
@@ -110,26 +112,34 @@ export function triggers(
     const condition = a.condition!
     if (usage.percent === undefined) return
     const nudged = new Set(condition.nudged)
-    if (usage.percent < condition.above) nudged.delete(id)
-    else if (!nudged.has(id)) {
+    if (usage.percent < condition.above) {
+      nudged.delete(id)
+      await clearPrompt(tx, id, a.id)
+    } else if (!nudged.has(id)) {
       const agent = await tx.doc(AgentDoc, id)
-      const canCompactItself =
-        !(await tx.conversation(id))?.owner &&
-        (await tx.doc(host.metadata, id)).label !== 'thread' &&
-        offers(agent.tools, 'compact') &&
-        offers(agent.modelTools, 'compact')
+      const canCompactItself = offers(agent.tools, 'compact') && offers(agent.modelTools, 'compact')
       if (!canCompactItself) return
       nudged.add(id)
-      const text = nudgeText(Math.round(usage.percent))
-      await host.need(ConversationsApi).submitAfter(tx, id, {
-        type: 'write',
-        requestId: `${a.id}:${usage.entry ?? usage.at}`,
-        entry: {
-          kind: 'automations.fired',
-          data: { id: a.id, name: a.name, text },
-          model: [{ role: 'user', content: text, timestamp: Date.now() }],
-        },
+      const prompt = nudgePrompt({
+        percent: usage.percent,
+        tokens: usage.tokens,
+        window: usage.window,
+        compactsAt:
+          usage.window === undefined || agent.model === undefined
+            ? undefined
+            : compactsAt(
+                harnessCompaction(
+                  host.settings,
+                  (provider, modelId) =>
+                    host.modelRuntime.getModel(provider, modelId)?.contextWindow,
+                ),
+                agent.model,
+                usage.window,
+                agent.compaction,
+              ),
       })
+      const text = prompt.title
+      await showPrompt(tx, id, a, prompt)
       a.fires++
       a.lastFireAt = Date.now()
       a.history = [{ fire: a.fires, at: a.lastFireAt, text, to: [id] }, ...(a.history ?? [])].slice(
@@ -140,7 +150,7 @@ export function triggers(
     condition.nudged = [...nudged]
   }
   async function evaluate(tx: Tx, a: Automation, id?: ConversationId, measured?: ContextUsage) {
-    if (!a.enabled || !a.condition || !id) return
+    if (!a.enabled || !a.condition || a.id === NUDGE || !id) return
     const usage = measured ?? (await tx.doc(ContextUsageDoc, id))
     if (usage.percent === undefined) return
     const condition = a.condition
@@ -166,16 +176,19 @@ export function triggers(
     const conditions = Object.values(state?.automations ?? {}).filter(
       (a) => a.enabled && a.condition,
     )
-    const standing = conditions.some((a) => STANDING.test(a.condition!.of))
+    const standing = conditions.some((a) => a.id !== NUDGE && STANDING.test(a.condition!.of))
       ? await residents()
       : undefined
     for (const a of conditions) {
       if (closed) continue
-      if (a.condition!.of === EVERY_AGENT) {
-        for (const [id, usage] of changed ?? [])
+      if (a.id === NUDGE) {
+        if (changed)
           await host.harness().commit(async (tx) => {
-            const current = (await tx.doc(Automations)).automations[a.id]
-            if (current?.enabled) await nudge(tx, current, id, usage)
+            const current = (await tx.doc(Automations)).automations[NUDGE]
+            const { ultimate } = await tx.doc(Standing, ROOT_CONVERSATION_ID)
+            const usage = changed.get(ultimate)
+            if (current?.enabled && current.condition && usage)
+              await nudge(tx, current, ultimate, usage)
           }, BACKGROUND_CONTEXT)
         continue
       }

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import { afterEach, expect, it, vi } from 'vitest'
-import { configure } from '@earendil-works/pi-durable'
+import { configure, defineTask } from '@earendil-works/pi-durable'
 import { ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import type { ConversationId, JsonObject } from '@earendil-works/pi-durable'
 import { context, prepareHarness } from '../../../server/harness.ts'
@@ -12,6 +12,7 @@ import type { OpenHost } from '../../../server/harness.ts'
 import { Metadata } from '../../../server/metadata.ts'
 import { Standing } from '../../subagents/api.ts'
 import { Workspaces } from '../../workspaces/workspaces.ts'
+import { Prompts, showPrompt } from '../prompts.ts'
 import automations, { actions, Automations } from '../server.ts'
 import type { Automation } from '../server.ts'
 import type { ActionContext } from '../../../server/actions.ts'
@@ -513,27 +514,160 @@ it('keeps built-ins in place by key at open: the user’s pause, records of remo
   ])
 })
 
-it('keeps compaction-nudge as an editable built-in: 40% by default, the edited percent across a restart, `*` only for it', async () => {
+it('keeps a v2 custom prompt automation across a restart while a v1 string prompt is removed', async () => {
+  const f = await fixture()
+  await f.opened.harness.commit(async (tx) => {
+    const ledger = await tx.doc(Automations)
+    const base = {
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+      subscribers: ['@ultimate'],
+      fires: 0,
+      runs: [],
+    }
+    ledger.automations.A1 = {
+      ...base,
+      id: 'A1',
+      name: 'Old',
+      prompt: 'Report',
+      schedule: { kind: 'every', ms: 60_000 },
+    } as unknown as Automation
+    ledger.automations.A2 = {
+      ...base,
+      id: 'A2',
+      name: 'Custom',
+      prompt: { title: 'Report', actions: [] },
+      schedule: { kind: 'every', ms: 60_000 },
+    } as unknown as Automation
+  }, context)
+  await f.open()
+  const ids = async () => (await f.records()).map((a) => a.id)
+  expect(await ids()).toContain('A2')
+  expect(await ids()).not.toContain('A1')
+  await f.close()
+  await f.open()
+  expect(await ids()).toContain('A2')
+})
+
+it('drops the key-less Dream context automations of v1 and keeps one the user made', async () => {
+  const f = await fixture()
+  await f.opened.harness.commit(async (tx) => {
+    const ledger = await tx.doc(Automations)
+    for (const [id, name] of [
+      ['A1', 'Dream before compaction'],
+      ['A2', 'Dream after a pause'],
+      ['A3', 'Context alert'],
+    ])
+      ledger.automations[id] = {
+        id,
+        name,
+        enabled: true,
+        createdAt: 0,
+        updatedAt: 0,
+        subscribers: ['@ultimate'],
+        fires: 0,
+        condition: { metric: 'context', of: '@ultimate', above: 70, armed: true },
+      }
+  }, context)
+  await f.open()
+  const ids = (await f.records()).map((a) => a.id)
+  expect(ids).toContain('A3')
+  expect(ids).not.toContain('A1')
+  expect(ids).not.toContain('A2')
+  expect(f.notices[0]).toContain('A1 Dream before compaction, A2 Dream after a pause.')
+})
+
+it('delivers a pending v1 fire once and retires v1 escalations and script output', async () => {
+  const f = await fixture()
+  const to = await f.subscriber()
+  const v1 = defineTask<JsonObject, { phase: 'deliver' }, null>({
+    name: 'ultimate.automation-delivery',
+    version: 1,
+    initial: () => ({ phase: 'deliver' }),
+    phases: {},
+    abort: async () => {},
+  } as never)
+  const sub = { id: 'A5', name: 'Kept', fires: 1, enabled: true, subscribers: [to] }
+  const schedule = { kind: 'every', ms: 3_600_000 }
+  const inputs = [
+    { kind: 'fired', sub: { ...sub, schedule }, event: 1, text: 'from v1', targets: [to] },
+    { kind: 'escalated', sub: { ...sub, schedule }, event: 2, text: 'old', targets: [to] },
+    { kind: 'fired', sub: { ...sub, script: {} }, event: 3, text: 'old', targets: [to] },
+  ]
+  const ids = await f.opened.harness.commit(async (tx) => {
+    const created = []
+    for (const input of inputs)
+      created.push(
+        await tx.createTask(v1, input, {
+          ownership: { kind: 'conversation' },
+          conversationId: ROOT_CONVERSATION_ID,
+          background: true,
+        }),
+      )
+    return created
+  }, context)
+  await f.open()
+  for (const id of ids)
+    expect((await f.opened.harness.waitForTask(id, context)).state.outcome.status).toBe('completed')
+  await f.close()
+  await f.reopen()
+  await f.open()
+  expect((await f.fired(to)).map((entry) => entry.data)).toMatchObject([
+    { id: 'A5', text: 'from v1' },
+  ])
+})
+
+it('keeps compaction-nudge as an editable built-in: 40% by default, the edited percent across a restart, only ever for @ultimate', async () => {
   const f = await fixture()
   await f.open()
   const nudge = async () => (await f.records()).find((a) => a.id === 'compaction-nudge')
-  expect((await nudge())!.condition).toMatchObject({ of: '*', above: 40 })
+  expect((await nudge())!.condition).toMatchObject({ of: '@ultimate', above: 40 })
   await f.action('update', {
     id: 'compaction-nudge',
-    condition: { metric: 'context', of: '*', above: 25 },
+    condition: { metric: 'context', of: '@ultimate', above: 25 },
   })
   await f.close()
   await f.open()
-  expect((await nudge())!.condition).toMatchObject({ of: '*', above: 25 })
+  expect((await nudge())!.condition).toMatchObject({ of: '@ultimate', above: 25 })
   await expect(
-    f.action('create', { name: 'All', condition: { metric: 'context', of: '*', above: 50 } }, 1),
-  ).rejects.toThrow("of: '*' belongs to the built-in compaction-nudge")
-  // Passing the nudge's id to create got past the check and made an A<n> that nudged every agent.
-  await expect(
-    f.action(
-      'create',
-      { id: 'compaction-nudge', name: 'All', condition: { metric: 'context', of: '*', above: 50 } },
-      1,
-    ),
-  ).rejects.toThrow("of: '*' belongs to the built-in compaction-nudge")
+    f.action('update', {
+      id: 'compaction-nudge',
+      condition: { metric: 'context', of: '#1', above: 25 },
+    }),
+  ).rejects.toThrow('watches only @ultimate')
+})
+
+it('narrows a stored nudge for every agent to @ultimate, closing only its bars elsewhere', async () => {
+  const f = await fixture()
+  const main = await f.subscriber()
+  const triage = await f.subscriber()
+  await f.open()
+  await f.close()
+  const custom = { id: 'A1', name: 'Custom' }
+  const nudge = { id: 'compaction-nudge', name: 'Compaction nudge' }
+  const prompt = { title: 'Context at 40%', actions: [{ label: 'Compact now', text: 'Compact.' }] }
+  const history = [{ fire: 1, at: 1, text: 'Context at 40%', to: [triage] }]
+  await f.opened.harness.commit(async (tx) => {
+    ;(await tx.doc(Standing, ROOT_CONVERSATION_ID)).ultimate = main
+    Object.assign((await tx.doc(Automations)).automations['compaction-nudge'], {
+      enabled: false,
+      fires: 1,
+      history,
+      condition: { metric: 'context', of: '*', above: 25, armed: true, nudged: [main, triage] },
+    })
+    for (const id of [main, triage])
+      for (const a of [custom, nudge]) await showPrompt(tx, id, a, prompt)
+  }, context)
+  await f.open()
+  const shown = async (id: ConversationId) =>
+    (await f.opened.harness.snapshot(Prompts, id, context))!.prompts.map((each) => each.id)
+  expect(await shown(main)).toEqual(['A1', 'compaction-nudge'])
+  expect(await shown(triage)).toEqual(['A1'])
+  expect((await f.records()).find((a) => a.id === 'compaction-nudge')).toMatchObject({
+    enabled: false,
+    fires: 1,
+    history,
+    condition: { of: '@ultimate', above: 25, nudged: [main] },
+  })
 })

@@ -14,7 +14,7 @@ ahead of the request. Codemode's `ultimate.system()` lists skills with their sco
 `SKILL.md` shows as `skill <name>` in the transcript. Personal instructions load from `~/.ultimate/AGENTS.md`
 (or `CLAUDE.md`) ahead of the project's. Pi's own `~/.pi/agent/skills/` and `~/.pi/agent/AGENTS.md` and the shared
 `~/.agents/skills/` are not read: they belong to other agents, so link a skill into `~/.ultimate/skills/` to use it here.
-Built-ins are on by default, including `messages` (durable agent messages, @ultimate's messages to you and the answer cards of its questions), `lineage` (branches, the project memory and compaction) and `update` (tells you when the Ultimate clone is behind `origin`, checked hourly). The ones that need something of their own ship installed but off (`defaultOff` in `shared/extension-api.ts`): `cloud` (backups; your own backup Worker), `parallel` (web tools; a Parallel API key), `tailscale` (remote access; Tailscale on this machine), `classify` (Jev typed judgments; a Jev key), `sounds` (notification sounds), and `push`. A default-off built-in that an enabled extension `requires` turns on with it, unless settings name it. `recall` (project memories recalled for @ultimate's messages) is on but idle until `classify` is. Settings → Extensions turns them on. Settings layer defaults, `~/.ultimate/settings.json`, then `<project>/.ultimate/settings.json`:
+Built-ins are on by default, including `messages` (durable agent messages, @ultimate's messages to you and the answer cards of its questions), `lineage` (branches, the project memory and compaction) and `update` (tells you when the Ultimate clone is behind `origin`, checked hourly). The ones that need something of their own ship installed but off (`defaultOff` in `shared/extension-api.ts`): `cloud` (backups; your own backup Worker), `parallel` (web tools; a Parallel API key), `tailscale` (remote access; Tailscale on this machine), `classify` (Jev typed judgments; a Jev key), `sounds` (notification sounds), `push`, `showme` (preview walkthroughs and the tester) and `video` (`watch_video`; a ChatGPT/Codex login or OpenAI key). A default-off built-in that an enabled extension `requires` turns on with it, unless settings name it. `recall` (project memories recalled for @ultimate's messages) is on but idle until `classify` is. Settings → Extensions turns them on. Settings layer defaults, `~/.ultimate/settings.json`, then `<project>/.ultimate/settings.json`:
 `extensions.enable` and `extensions.disable` are name arrays, later layers win, and changes apply live without a
 restart. User/project extension folders are on by default too; `disable` turns off any extension outside the core
 tier, while a core-tier name (`onboarding`, `subagents`, `lineage`, …) is ignored with a notice. Unknown names
@@ -41,16 +41,15 @@ for example `{ "laptop": { "my-app": "https://laptop.tail1234.ts.net:4747" } }`:
 `message {to: 'project:<name>'}` reach a project on another machine at that URL (its Tailscale Serve address; the caller's tailnet login
 must be in its `tailscale.allow`). The projects rail lists every machine named there with all its running projects,
 so one entry per machine is enough for the rail (`extensions/projects/README.md`). A project running on this machine answers here first unless another machine is
-named; a project listed on several machines needs a `machine`. Cloud backups' register is asked only for projects
-`remotes` does not name (`lib/remote.ts`).
+named; a project listed on several machines needs a `machine` (`lib/remote.ts`).
 Compaction thresholds come from Pi's settings (`~/.pi/agent/settings.json`, then `<project>/.pi/settings.json`,
 key `compaction`: `enabled`, `reserveTokens`, `keepRecentTokens`) over Pi Durable's defaults (reserve 16k, keep 20k,
-background compaction 32k below the blocking threshold), which suit a ~200k window. `server/harness.ts`
+background compaction 32k below the blocking threshold), which suit a ~200k window. `lib/compaction.ts`
 (`compactionProfile`) sets values by each model's context window: windows of 500k and of 1M or more keep more
 recent context and start compacting in the background earlier. `compaction.modelOverrides` in those settings files, keyed by exact `"provider/modelId"` (fields
 `reserveTokens`, `keepRecentTokens`, `backgroundTokens`, `enabled`), replaces them field by field. Pi's settings files
 are read when the server starts.
-The compaction nudge (an agent that can compact itself gets one line at N% context, 40 by default) is the built-in
+The compaction nudge (only @ultimate's conversation gets a prompt above its composer at N% context, 40 by default) is the built-in
 automation `compaction-nudge`; change its percent or pause it in its dialog (`extensions/automations/README.md`).
 User config is independent of `ULTIMATE_HOME`. A project's `isolates.worktree` sets its checkouts' `setup` commands and, optionally, where they live (`path`) and
 how they are made and removed (`add`, `remove`); see `extensions/workspaces/README.md`.

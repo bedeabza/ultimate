@@ -20,10 +20,9 @@ Exactly one per automation:
   how an agent hears when another conversation finishes: `{name: 'conversations.answered', where: {conversation: 12},
   once: true}`; it requires `where.conversation` and `once`, so an answer never wakes in a loop.
 - **Context.** `condition: {metric: 'context', of: '@name' | '#id', above: 80}` fires when the conversation's context
-  crosses `above`, then re-arms only after it drops below `above - 10`. Only the built-in `compaction-nudge` takes
-  `of: '*'`: every conversation that can call `compact` (except threads, which are skipped so they keep their fork's
-  prompt cache) gets the nudge line written into its context once per crossing, re-armed once it drops below the line,
-  as a compaction normally makes it.
+  crosses `above`, then re-arms only after it drops below `above - 10`. The built-in `compaction-nudge`
+  watches only @ultimate's current conversation: it shows a prompt above that composer once per crossing (below),
+  cleared and re-armed once context drops below the line, as a compaction normally makes it.
 
 ## Action
 
@@ -36,6 +35,16 @@ so `@ultimate` follows its current conversation; the lander is never woken. A su
 its final answer goes and that an empty answer sends nothing, so a monitor with nothing to report ends its turn
 quietly.
 
+## Prompt
+
+`prompt: {title, body?, actions: [{label, text}]}` on `create` or `update` turns a fire into a bar above each
+subscriber's composer instead of a wake-up: it writes no transcript entry and lives in that conversation's
+`automations.prompts` document, oldest first, one per automation (a new fire replaces it). A button sends its `text` as
+whoever pressed it (a follow-up when busy), then the `dismiss` action clears the bar; × clears it without sending.
+The compaction nudge is one: its title has the context fill, its body explains compaction with the model's real
+threshold (`lib/compaction.ts` `compactsAt`), and its buttons send "Run a self-improvement pass, then compact." and
+"Compact now.".
+
 ## Built-ins
 
 A feature keeps its own automation in place with `AutomationsApi.ensure(tx, def)`: `def.key` is the automation's id,
@@ -44,8 +53,8 @@ pause; a deleted one comes back the next time its feature ensures it. At open, a
 
 - `cleanup`: every 14 days, wakes @ultimate to offer archiving old conversations (`agents/ultimate.md`).
 - `night-watch`: every 30 minutes, created paused; @ultimate resumes it when it works overnight without a goal.
-- `compaction-nudge`: any agent at 40% context, made once; its percent is edited in its dialog (`update` with
-  `condition`), pausing turns it off.
+- `compaction-nudge`: @ultimate at 40% context, made once; every other conversation relies on automatic
+  compaction. Its percent is edited in its dialog (`update` with `condition`), pausing turns it off.
 
 Goal keeps `goal-reminder-<n>` on while @ultimate's hands-off goal runs (`extensions/goal/README.md`).
 
@@ -76,7 +85,7 @@ id)`, and `trigger` / `matched` for owners of event triggers (update, cloud).
 
 - **Automations tab** in the right panel (palette "Show automations", or an `automation` call's chip): one row per
   automation with its name, trigger, next and last fire and an enable switch; a row opens its dialog.
-- **Dialog:** the trigger, the text a fire sends, its recipients, who set it up, its last fires with where each went,
+- **Dialog:** the trigger, the text a fire sends (or the prompt it shows), its recipients, who set it up, its last fires with where each went,
   the context percent of a context trigger, an on switch, Run now and Delete.
 - **Armed glyph** (`ui.solid.tsx` `ArmedGlyph`): a timer with a count in the conversation header, for every enabled automation that wakes it (the nudge wakes no one by name and is not counted); it opens a
   short list, each row opening the dialog.

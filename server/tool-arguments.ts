@@ -94,7 +94,14 @@ function record(
     stream.result().then(
       (message) => {
         const { input, output, cacheRead, cacheWrite } = message.usage
-        const result = { input, output, cacheRead, cacheWrite, stopReason: message.stopReason }
+        const result = {
+          input,
+          output,
+          cacheRead,
+          cacheWrite,
+          stopReason: message.stopReason,
+          ...(message.responseModel ? { responseModel: message.responseModel } : {}),
+        }
         if (message.stopReason === 'error' || message.stopReason === 'aborted')
           finish(false, new Error(classify(message.stopReason, message.errorMessage)))
         else finish(true, result)
@@ -256,7 +263,7 @@ export function guardStream(
             controller.abort()
             const call = event.partial.content[event.contentIndex]
             const name = call?.type === 'toolCall' ? `${call.name} ` : ''
-            // Pi upstream: @earendil-works/pi-ai@1.10.0 src/utils/retry.ts — RETRYABLE_PROVIDER_ERROR_PATTERN decides which errors a generation retries. Drop when Pi Durable lets a stream mark its error retryable.
+            // Pi upstream: @earendil-works/pi-ai@1.11.0 src/utils/retry.ts — RETRYABLE_PROVIDER_ERROR_PATTERN decides which errors a generation retries. Drop when Pi Durable lets a stream mark its error retryable.
             const errorMessage = `Aborted degenerate tool-call arguments: ${name}arguments contain more than ${MAX_WHITESPACE_RUN} whitespace characters in a row; you can retry your request`
             fail(errorMessage)
             return

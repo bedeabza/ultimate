@@ -684,19 +684,29 @@ it("reads another running project's history through its API, and names a project
     JSON.stringify({ pid: process.pid, port: Number(new URL(other.url).port) }),
   )
   await run(other, 'return 1', 'remote-needle-poe2')
+  await post(other, '/api/conversations', { title: 'Older remote work' })
+  const latest = (
+    (await post(other, '/api/conversations', { title: 'Latest remote work' })).data as {
+      id: number
+    }
+  ).id
   const asked = await run(
     server,
     `const list = await ultimate.conversations({ project: 'poe2-rust' });
+    const window = await ultimate.conversations({ project: 'poe2-rust', after: ${other.root.id}, limit: 1 });
+    const pastLatest = await ultimate.conversations({ project: 'poe2-rust', after: ${latest}, limit: 1 });
     const needle = ['remote-needle', 'poe2'].join('-');
     const found = await ultimate.search(needle, { project: 'poe2-rust', limit: 1 });
     const tail = await ultimate.entries(list[0].id, { project: 'POE2-RUST', kinds: ['pi.user'], limit: 1 });
     const own = await ultimate.search(needle);
     const theirs = await ultimate.doc('pi.codemode.store', undefined, { project: 'poe2-rust' });
     const system = await ultimate.system({ project: 'poe2-rust' });
-    return { found: found.length, tail: tail[0].kind, own: own.length, theirs: JSON.stringify(theirs), root: system.project.root };`,
+    return { window, pastLatest, found: found.length, tail: tail[0].kind, own: own.length, theirs: JSON.stringify(theirs), root: system.project.root };`,
   )
   // Their conversation 1 ran a script but stored nothing.
   expect(asked.value).toEqual({
+    window: [expect.objectContaining({ id: latest, title: 'Latest remote work' })],
+    pastLatest: [],
     found: 1,
     tail: 'pi.user',
     own: 0,
@@ -725,7 +735,27 @@ it("reads another running project's history through its API, and names a project
   expect(unknown.text).toContain('poe2-rust')
 })
 
-it('lists conversations with their title and cwd', async () => {
+it('refuses a project option on reads that only see this project, instead of answering locally', async () => {
+  const { server } = await fixture()
+  const result = await run(
+    server,
+    `const refused = {};
+    for (const name of ['extensions', 'uiState', 'models']) {
+      try { await ultimate[name]({ project: 'not-a-real-remote' }); refused[name] = 'answered' }
+      catch (error) { refused[name] = error.message }
+    }
+    return { refused, local: (await ultimate.extensions()).length > 0 };`,
+  )
+  const { refused, local } = result.value as { refused: Record<string, string>; local: boolean }
+  expect(local).toBe(true)
+  expect(refused.extensions).toContain(
+    "for another project's extensions read (await ultimate.system({ project })).extensions",
+  )
+  for (const message of Object.values(refused))
+    expect(message).toMatch(/reads only this project and takes no project option.*system, /)
+})
+
+it('lists conversations with their title and cwd, and applies optional windows', async () => {
   const { server } = await fixture()
   const create = async (title: string) =>
     ((await post(server, '/api/conversations', { title })).data as { id: number }).id
@@ -733,9 +763,22 @@ it('lists conversations with their title and cwd', async () => {
   const done = await create('Old work')
   // The conversations extension owns concluding; this fixture loads only codemode, so write its UI state directly.
   await post(server, '/api/ui', { ops: [{ key: 'ext.conversations.concluded', value: [done] }] })
-  const result = await run(server, `return await ultimate.conversations()`)
+  const result = await run(
+    server,
+    `return {
+      listed: await ultimate.conversations(),
+      after: await ultimate.conversations({ after: ${open} }),
+      limited: await ultimate.conversations({ limit: 2 }),
+    };`,
+  )
   expect(result.data.isError).toBe(false)
-  const listed = result.value as { id: number }[]
+  const { listed, after, limited } = result.value as {
+    listed: { id: number }[]
+    after: { id: number }[]
+    limited: { id: number }[]
+  }
+  expect(after).toEqual([expect.objectContaining({ id: done, concluded: true })])
+  expect(limited.map((item) => item.id)).toEqual([done, open])
   expect(listed.find((item) => item.id === open)).toMatchObject({
     title: 'Parser work',
     cwd: expect.any(String),
@@ -972,4 +1015,16 @@ it('gives a script without timeout_ms a 60 s deadline, which stops a spinning sc
   )
   const explicit = '// @options: {"timeout_ms":5}\nreturn 1'
   expect(withDefaultTimeout(explicit)).toBe(explicit)
+})
+
+it('tells the agent that ultimate.* globals return promises', async () => {
+  const { server } = await fixture()
+  const agent = await server.root.agent(context)
+  const section = server.host.registry.snapshot().extension('codemode')!.sections![0]
+  const guidance = await section.render(
+    { conversationId: server.root.id, agent } as Parameters<typeof section.render>[0],
+    context,
+  )
+  expect(guidance).toContain('Globals over the whole harness (all return promises;')
+  expect(guidance).toContain('await ultimate.apis()')
 })

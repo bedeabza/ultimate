@@ -153,6 +153,26 @@ it('keeps the replacement provider available while the old cleanup is pending', 
   expect(await lookup()).toEqual({ detail: 'replacement' })
 })
 
+it('reports a React-only web facet before a browser opens and keeps the server running', async () => {
+  const { home, server } = await fixture('{}')
+  const folder = join(home, '.ultimate/extensions/legacy')
+  await mkdir(folder, { recursive: true })
+  await writeFile(join(folder, 'web.tsx'), 'export default {}')
+  await writeFile(join(folder, 'server.ts'), "export default { name: 'legacy' }")
+  const info = () => server.extensions.info().find((entry) => entry.name === 'legacy')
+  await until(() => !!info()?.server?.loadedAt)
+  expect(info()?.web?.error).toContain('React facets were removed')
+  expect(info()?.server?.error).toBeUndefined()
+  const warnings = async () =>
+    (await notices(server)).filter(({ message }) =>
+      message.includes('legacy: React facets were removed'),
+    )
+  await until(async () => (await warnings()).length > 0)
+  await writeFile(join(folder, 'web.solid.tsx'), 'export default {}')
+  await until(() => !!info()?.server?.loadedAt && !info()?.web?.error)
+  expect(await warnings()).toHaveLength(1)
+})
+
 it('refuses a tool name another extension of the same layer already provides', async () => {
   const { home, projectRoot, server } = await fixture('{}')
   const facet = (name: string, version = '') => `
@@ -480,4 +500,63 @@ it('puts a startup notice for an unknown extension in the Inbox on the first boo
   })
   const inbox = await server.harness.snapshot(Inbox, ROOT_CONVERSATION_ID, context)
   expect(inbox?.items.map((item) => item.text)).toContain('Unknown extension: health')
+})
+
+it('opens a re-enabled dependent after the provider it needs, whatever their names', async () => {
+  const home = await temp()
+  homes.push(home)
+  const folder = (name: string) => join(home, '.ultimate/extensions', name)
+  await mkdir(folder('zz-provider'), { recursive: true })
+  await writeFile(
+    join(folder('zz-provider'), 'server.ts'),
+    `import { defineExtension } from '@earendil-works/pi-durable'
+    const registered = (host) => host.resource('zz-provider:registered', () => [])
+    export const actions = { registered: async (_args, { host }) => ({ names: registered(host) }) }
+    export default (host) => {
+      host.implement({ name: 'zz-provider' }, { add: (name) => registered(host).push(name) })
+      return defineExtension({ name: 'zz-provider' })
+    }`,
+  )
+  await mkdir(folder('aa-dependent'), { recursive: true })
+  await writeFile(
+    join(folder('aa-dependent'), 'api.ts'),
+    "export const requires = ['zz-provider']\n",
+  )
+  await writeFile(
+    join(folder('aa-dependent'), 'server.ts'),
+    `import { defineExtension } from '@earendil-works/pi-durable'
+    export default (host) => {
+      const provider = host.need({ name: 'zz-provider' })
+      host.onOpen(async () => provider.add('aa-dependent'))
+      return defineExtension({ name: 'aa-dependent' })
+    }`,
+  )
+  const projectRoot = join(home, 'project')
+  await mkdir(projectRoot)
+  const server = await fauxServer({
+    ultimateRoot: resolve('.'),
+    projectRoot,
+    userHome: home,
+    home: join(home, 'state'),
+  })
+  servers.push(server)
+  const info = (name: string) => server.extensions.info().find((entry) => entry.name === name)
+  const registered = async () =>
+    (
+      (await server.extensions.invoke(
+        'zz-provider',
+        'registered',
+        {},
+        new AbortController().signal,
+      )) as { names: string[] }
+    ).names
+  await until(async () => !!info('zz-provider')?.server && (await registered()).length === 1)
+  const settings = join(home, '.ultimate/settings.json')
+  await writeFile(settings, JSON.stringify({ extensions: { disable: ['zz-provider'] } }))
+  await until(() => info('aa-dependent')?.enabled === false)
+  await writeFile(settings, JSON.stringify({ extensions: { disable: [] } }))
+  await until(() => info('aa-dependent')?.enabled === true && !!info('zz-provider')?.server)
+  await until(async () => !!info('aa-dependent')?.server?.error || (await registered()).length > 1)
+  expect(info('aa-dependent')?.server?.error).toBeUndefined()
+  expect(await registered()).toEqual(['aa-dependent', 'aa-dependent'])
 })

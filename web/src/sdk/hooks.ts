@@ -35,6 +35,7 @@ import type { Cancel } from '../../../lib/timers.shared.ts'
 import {
   actions,
   allCommands,
+  applies,
   regionKeys,
   regionOpenOn,
   shellKeys,
@@ -162,7 +163,7 @@ export type {
 } from './types.ts'
 export type { CommandItem } from './registry.ts'
 /**
- * The points the core reads: a run's start, the parked runs, a message's reference, the upload target, the empty
+ * The points the core reads: a run's start, the parked runs, the upload target, the empty
  * transcript, the transcript's marks, the composer's placeholder and talk shortcut, a conversation's kind, a final answer's speaker and text, and where
  * an error card sends its report.
  */
@@ -176,14 +177,19 @@ export {
   EmptyTranscript,
   ErrorReport,
   FileUpload,
-  MessageReference,
+  FirstRunSetup,
   ParkedRuns,
   RunStart,
   TranscriptMark,
   TranscriptMarks,
   WorkNarrator,
 } from './types.ts'
-export type { WorkNarratorInput, WorkNarratorStep, WorkNarratorValue } from './types.ts'
+export type {
+  WorkNarratorInput,
+  WorkNarratorStep,
+  WorkNarratorValue,
+  WorkThought,
+} from './types.ts'
 /** Whether `region` overlays the page on `viewport` (a phone's sidebar, a phone's or tablet's panel) instead of docking. */
 export { overlays } from './viewport.ts'
 /** True while the previous page's picture still covers this one after a reload. */
@@ -460,8 +466,6 @@ const selected =
 export function useStore<T>(select: (state: State) => T): Accessor<T> {
   return selected(select)()
 }
-export const dismissMissingConversation = (id: ConversationId) =>
-  store.dismissMissingConversation(id)
 /** Stream state: connecting, open, or reconnecting. */
 export const useConnection = selected((state) => state.connection)
 /** Build identity, machine, process, persistence, code, extensions, skills, context files. */
@@ -546,17 +550,25 @@ export const useViewport = once((): Accessor<Viewport> => {
 /** Shell actions for navigation, commands, panels and composer focus. */
 export const { switchConversation, showSurface, runCommand, openPanel, closePanel, focusComposer } =
   actions
+/** Whether a command's `when` holds in the current view, as the palette decides which commands it lists. */
+export const commandApplies = (command: CommandItem) => applies(command)
 /** The composer input a person can type into now (the main one or a thread's); `dataset.conversation` is its conversation. */
 export { uncoveredComposer } from './actions.ts'
 /**
  * `fillComposer(id, text)` replaces conversation `id`'s composer draft, `insertIntoComposer(id, text)` inserts at its
- * cursor. `composerDraft(id)` reads the text, images and number of attached files in its composer (`id` may be a `ComposerTarget`'s `draft` key),
- * and `attachments`, the prompt lines of the files that finished uploading;
+ * cursor, `replaceInComposer(id, start, end, text)` replaces that range with `text` and a separating space and puts the
+ * cursor after it. `composerDraft(id)` reads the text, images and number of attached files in its composer (`id` may be a `ComposerTarget`'s `draft` key),
+ * `attachments`, the prompt lines of the files that finished uploading, and `quotes`, the text of the quotes pasted into it;
  * `reserve()` marks the draft as being sent, which locks the box and Enter (undefined when a send already holds it),
- * and returns `release(sent)`: `'all'` or `'attachments'` removes the images and finished files that were sent (and with
+ * and returns `release(sent)`: `'all'` or `'attachments'` removes the images, quotes and finished files that were sent (and with
  * `'all'` the text) unless they changed meanwhile, nothing keeps it; `subscribe(listener)` hears every change to that draft.
  */
-export { composerDraft, fillComposer, insertIntoComposer } from '../app/drafts.ts'
+export {
+  composerDraft,
+  fillComposer,
+  insertIntoComposer,
+  replaceInComposer,
+} from '../app/drafts.ts'
 
 /** The conversation `ConversationScope` gives, or the shown one once known. */
 export function useConversationId(): Accessor<ConversationId | undefined> {

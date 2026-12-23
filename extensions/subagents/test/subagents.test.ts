@@ -46,7 +46,7 @@ import messages from '../../messages/server.ts'
 import watchdog from '../../watchdog/server.ts'
 import { ChildFailures, Runs, Standing, Started, Subagents } from '../api.ts'
 import { ConversationsApi } from '../../conversations/api.ts'
-import { concludedIn, concludedOnceIn, ownerIn } from '../../conversations/projection.ts'
+import { concludedIn, ownerIn } from '../../conversations/projection.ts'
 import type { ActionContext } from '../../../server/actions.ts'
 import codemode from '../../codemode/server.ts'
 import { Metadata } from '../../../server/metadata.ts'
@@ -119,11 +119,9 @@ async function fixture(
       get: (target, key) =>
         key === 'concludedIn'
           ? concludedIn
-          : key === 'concludedOnceIn'
-            ? concludedOnceIn
-            : key === 'ownerIn'
-              ? ownerIn
-              : Reflect.get(target, key),
+          : key === 'ownerIn'
+            ? ownerIn
+            : Reflect.get(target, key),
     }),
   )
   const events = eventHost(() => opened!.harness, 'messages')
@@ -600,6 +598,17 @@ it('still bounds ad-hoc subagents by their parent tools', async () => {
   const [{ conversationId: adhocId }] = Object.values(leadIndex.agents)
   const adhoc = await (await f.opened.harness.conversation(adhocId, context))!.agent(context)
   expect(adhoc.tools.map((tool) => tool.name)).toEqual(['read', 'bash'])
+})
+
+it('names the actual model when a named agent falls back to its parent', async () => {
+  const f = await fixture()
+  await writeFile(
+    join(f.ultimateRoot, 'agents/planner.md'),
+    '---\nname: planner\ndescription: Plans\nfamily: review\n---\nPlan.',
+  )
+  const result = await call(f.opened, { action: 'start', agent: 'planner', task: 'Plan' })
+  expect(result.text).toContain('openai-codex/gpt-6-astra unavailable')
+  expect(result.text).toContain('running on faux/faux-1')
 })
 
 it('makes an agent on the fly from the call, read-only without a worktree, and refuses a model without a login', async () => {
@@ -1113,6 +1122,17 @@ async function gatedFixture(reportGate?: { promise: Promise<void>; entered: bool
       requests.push(request)
     },
     reportGate,
+    (request) => {
+      const { role, content } = request.messages.findLast((message) => message.role !== 'system')!
+      if (role !== 'user' || typeof content !== 'string' || !content.startsWith('HELD CALL '))
+        return undefined
+      holding.add(1)
+      return parentGate.promise.then(() =>
+        fauxAssistantMessage([fauxToolCall('subagent', JSON.parse(content.slice(10)))], {
+          stopReason: 'toolUse',
+        }),
+      )
+    },
   )
   return { ...f, childGate, parentGate, holding, requests }
 }
@@ -1863,16 +1883,11 @@ describe('subagents', () => {
     await f.opened.harness.waitForIdle(context)
 
     const g = await gatedFixture()
-    await g.opened.root.submit({ type: 'input', content: 'HOLD' }, context)
-    await until(async () => g.holding.has(1))
     const start = await g.opened.root.submit(
-      {
-        type: 'input',
-        content: 'CALL {"action":"start","agent":"scout","task":"HOLD"}',
-        whenBusy: 'steer',
-      },
+      { type: 'input', content: 'HELD CALL {"action":"start","agent":"scout","task":"HOLD"}' },
       context,
     )
+    await until(async () => g.holding.has(1))
     await g.opened.root.submit(
       { type: 'input', content: 'already queued', whenBusy: 'steer' },
       context,
@@ -2891,21 +2906,18 @@ describe('subagents', () => {
       await call(opened, { action: 'start', agent: 'scout', task: 'HOLD', background: true })
       const [child] = await children(opened)
       await until(async () => holding.has(child.conversationId))
-      await opened.root.submit({ type: 'input', content: 'HOLD' }, context)
-      await until(async () => holding.has(opened.root.id))
-      // One steer is placed per boundary, so the report stays queued while the parent waits.
       await opened.root.submit(
         {
           type: 'input',
-          content: `CALL ${JSON.stringify({ action: 'wait', id: child.conversationId })}`,
-          whenBusy: 'steer',
+          content: `HELD CALL ${JSON.stringify({ action: 'wait', id: child.conversationId })}`,
         },
         context,
       )
+      await until(async () => holding.has(opened.root.id))
       childGate.release()
       await until(
         async () =>
-          (await opened.harness.snapshot(InboxDoc, opened.root.id, context))?.items.length === 2,
+          (await opened.harness.snapshot(InboxDoc, opened.root.id, context))?.items.length === 1,
       )
       parentGate.release()
       await opened.root.waitForIdle(context)

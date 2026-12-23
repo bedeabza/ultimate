@@ -1,5 +1,5 @@
 {
-  "extensions": { "enable": ["showme"], "disable": ["cloud"] },
+  "extensions": { "enable": ["showme"] },
   "modelFamilies": {
     "families": {
       "lead": { "model": "claude-code/claude-opus-5-5", "thinking": "high", "color": "orange" }
@@ -14,7 +14,7 @@
     }
   },
   "tester": {
-    "select": "node scripts/test.ts affected --list --json"
+    "select": "pnpm --silent test:affected --list --json"
   },
   "lander": {
     "checks": [{ "command": "pnpm check", "timeout": 180 }],

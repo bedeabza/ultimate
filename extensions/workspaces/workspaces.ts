@@ -12,7 +12,6 @@ import {
   LiveDoc,
   ROOT_CONVERSATION_ID,
 } from '@earendil-works/pi-durable'
-import { exec } from '../../lib/exec.ts'
 import { contains, git, isolatable } from '../../lib/git.ts'
 import { ignoring, isExitCode, meansNone, overshadowed, settled } from '../../lib/errors.shared.ts'
 import { needsRestart as restartNeeded } from '../../lib/layers.ts'
@@ -38,14 +37,8 @@ import {
   landerSettings,
   log,
 } from './lander.ts'
-import type {
-  LandResult,
-  SubmitResult,
-  WorkspaceIndex,
-  WorkspaceDisk,
-  WorkspaceInfo,
-  WorkspaceStats,
-} from './types.ts'
+import { whileHoldingLandingLock } from './landing-lock.ts'
+import type { LandResult, SubmitResult, WorkspaceIndex, WorkspaceInfo } from './types.ts'
 import type { KeptWork } from '../conversations/types.ts'
 import { checkpointEvery } from '../../shared/checkpoint.ts'
 
@@ -92,6 +85,13 @@ async function changes(
   id: ConversationId,
   workspace: WorkspaceIndex['items'][string],
 ): Promise<KeptWork> {
+  const upstream = await git(
+    workspace.path,
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    `${workspace.target}@{upstream}`,
+  ).catch(ignoring(isExitCode(1)))
   return {
     id,
     uncommitted: (await git(workspace.path, 'status', '--porcelain')).split('\n').filter(Boolean)
@@ -101,8 +101,11 @@ async function changes(
         workspace.path,
         'rev-list',
         '--count',
-        `${workspace.target}..${workspace.branch}`,
-        `${workspace.target}..HEAD`,
+        workspace.branch,
+        'HEAD',
+        '--not',
+        workspace.target,
+        ...(upstream ? [upstream] : []),
       ),
     ),
   }
@@ -136,6 +139,7 @@ async function workLostWithCheckout(
         '--not',
         workspace.target,
         ...branch,
+        '--remotes',
       ),
     ),
   }
@@ -181,6 +185,8 @@ async function registeredCheckout(
   }
 }
 export function workspaces(host: Host) {
+  const homeBranch = (id: ConversationId) =>
+    `ultimate/${createHash('sha256').update(host.home).digest('hex').slice(0, 6)}-${id}`
   const sourceWriteQueues = host.resource(
     'workspaces.land',
     () => new Map<string, Promise<unknown>>(),
@@ -194,10 +200,6 @@ export function workspaces(host: Host) {
       if (sourceWriteQueues.get(source) === queued) sourceWriteQueues.delete(source)
     }
   }
-  const disk = host.resource(
-    'workspaces.disk',
-    (): { last?: WorkspaceDisk; running?: Promise<WorkspaceDisk> } => ({}),
-  )
   const working = async (tx: Tx, id: ConversationId) =>
     (await host.want(Branches)?.working(tx, id)) ?? false
   const Lander = createLander(host, Workspaces, serializeSourceWrites, {
@@ -206,7 +208,7 @@ export function workspaces(host: Host) {
     conclude: async (tx, id) =>
       void (await host.need(ConversationsApi).concludeIn(tx, [id], 'landing')),
     ownerIn: (tx, id) => host.need(ConversationsApi).ownerIn(tx, id),
-    release: (id, context) => release([id], context),
+    release: (id, context) => releaseOwnHome([id], context),
   })
   async function settleLanded(
     id: ConversationId,
@@ -249,7 +251,7 @@ export function workspaces(host: Host) {
         return false
       }
     }, context)
-    if (concluded) await release([id], context)
+    if (concluded) await releaseOwnHome([id], context)
   }
   type IdleReadBeforeWrites = string
   const startIdleLander = async (tx: Tx, index: WorkspaceIndex, source: IdleReadBeforeWrites) => {
@@ -564,6 +566,7 @@ export function workspaces(host: Host) {
     ids: ConversationId[],
     context: Context,
     signal?: AbortSignal,
+    skipOtherHomes = false,
   ): Promise<KeptWork[]> {
     const kept: KeptWork[] = []
     if (signal?.aborted) return kept
@@ -573,6 +576,7 @@ export function workspaces(host: Host) {
       if (signal?.aborted) break
       const record = await get(id, context)
       if (!record) continue
+      if (skipOtherHomes && record.branch !== homeBranch(id)) continue
       await serializeSourceWrites(record.source, async () => {
         if (signal?.aborted) return
         const workspace = (await get(id, context))!
@@ -630,6 +634,8 @@ export function workspaces(host: Host) {
     }
     return kept
   }
+  const releaseOwnHome = (ids: ConversationId[], context: Context, signal?: AbortSignal) =>
+    release(ids, context, signal, true)
   async function sweep(context: Context, signal?: AbortSignal) {
     const directory = join(host.home, 'worktrees')
     const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -710,10 +716,11 @@ export function workspaces(host: Host) {
         files: [],
       }
       if (!integrated) {
-        if (!(await contains(source, head, tip)))
-          throw new Error(
+        const targetMoved = () =>
+          new Error(
             `Target moved or diverged; update the workspace onto ${workspace.target} and verify again`,
           )
+        if (!(await contains(source, head, tip))) throw targetMoved()
         const commits = (await git(workspace.path, 'log', '--oneline', `${head}..${tip}`))
           .split('\n')
           .filter(Boolean)
@@ -731,7 +738,10 @@ export function workspaces(host: Host) {
         const needsRestart =
           (await realpath(source)) === (await realpath(host.ultimateRoot)) &&
           restartNeeded(files.map((file) => file.path))
-        await git(source, 'merge', '--ff-only', tip)
+        await whileHoldingLandingLock(source, async () => {
+          if ((await git(source, 'rev-parse', 'HEAD')) !== head) throw targetMoved()
+          await git(source, 'merge', '--ff-only', tip)
+        })
         result = {
           text: `Landed commits:\n${commits.join('\n')}\nChanged files:\n${files.map((file) => `${file.path} +${file.added} -${file.removed}`).join('\n')}${needsRestart ? '\nNeeds restart.' : ''}`,
           landed: tip,
@@ -930,6 +940,7 @@ export function workspaces(host: Host) {
     pending,
     progress,
     release,
+    releaseOwnHome,
     settleLanded,
     sweep,
     async create(tx: Tx, id: ConversationId, cwd: string) {
@@ -942,7 +953,7 @@ export function workspaces(host: Host) {
       const { source, target } = checkout
       const index = await tx.doc(Workspaces, ROOT_CONVERSATION_ID)
       if (index.items[String(id)]) throw new Error('Conversation already has a workspace')
-      const branch = `ultimate/${createHash('sha256').update(host.home).digest('hex').slice(0, 6)}-${id}`
+      const branch = homeBranch(id)
       let path = await treePath(await host.projectSettings(), treeName(branch))
       if (!path) {
         await mkdir(join(host.home, 'worktrees'), { recursive: true })
@@ -1010,70 +1021,6 @@ export function workspaces(host: Host) {
         }
         return { text: `Discarded isolate; kept branch ${workspace.branch}.` }
       })
-    },
-    async stats(context: Context): Promise<WorkspaceStats> {
-      const items = Object.values(
-        (await host.harness().snapshot(Workspaces, ROOT_CONVERSATION_ID, context))?.items ?? {},
-      )
-      const stats: WorkspaceStats = {
-        total: items.length,
-        ready: 0,
-        preparing: 0,
-        failed: 0,
-        removed: 0,
-        landed: 0,
-        ahead: 0,
-        fresh: 0,
-        dirty: 0,
-      }
-      for (const workspace of items) stats[workspace.state]++
-      const gitProcessesAtOnce = 8
-      const queue = items.filter((workspace) => workspace.state === 'ready').values()
-      await Promise.all(
-        Array.from({ length: gitProcessesAtOnce }, async () => {
-          for (const workspace of queue) {
-            if (!(await onDisk(join(workspace.path, '.git')))) continue
-            const tip = await git(workspace.path, 'rev-parse', 'HEAD')
-            if (await git(workspace.path, 'status', '--porcelain')) stats.dirty++
-            if (tip === workspace.base) stats.fresh++
-            else if (await contains(workspace.source, tip, `refs/heads/${workspace.target}`))
-              stats.landed++
-            else stats.ahead++
-          }
-        }),
-      )
-      return stats
-    },
-    disk(): Promise<WorkspaceDisk> {
-      const diskMeasurementCacheMs = 60_000
-      if (disk.last && Date.now() - disk.last.at < diskMeasurementCacheMs)
-        return Promise.resolve(disk.last)
-      if (disk.running) return disk.running
-      const directory = join(host.home, 'worktrees')
-      const promise: Promise<WorkspaceDisk> = Promise.all([
-        exec('du', ['-sk', directory], { timeout: 120_000 }).then(
-          ({ stdout }) => Number(stdout.split('\t')[0]) * 1024,
-          () => null,
-        ),
-        exec('btrfs', ['filesystem', 'du', '-s', '--raw', directory], {
-          timeout: 120_000,
-        }).then(
-          ({ stdout }) => {
-            const [, exclusiveBytes, sharedBytesCountedOnce] = stdout
-              .trim()
-              .split('\n')
-              .at(-1)!
-              .trim()
-              .split(/\s+/)
-            return Number(exclusiveBytes) + Number(sharedBytesCountedOnce)
-          },
-          () => null,
-        ),
-      ])
-        .then(([bytes, real]) => (disk.last = { bytes, real, at: Date.now() }))
-        .finally(() => (disk.running = undefined))
-      disk.running = promise
-      return promise
     },
   }
 }

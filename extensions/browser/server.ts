@@ -1,4 +1,4 @@
-import { access, mkdir, readdir } from 'node:fs/promises'
+import { access, mkdir, readdir, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -50,7 +50,6 @@ export async function browserBinary() {
     '/usr/bin/chromium',
     '/usr/bin/google-chrome-stable',
     ...(await playwrightChromiums(homedir())),
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ].filter((path): path is string => !!path)
   for (const path of candidates) {
     const available = await access(path)
@@ -59,7 +58,7 @@ export async function browserBinary() {
     if (available) return available
   }
   throw new Error(
-    'No Chromium found. Set ULTIMATE_CHROMIUM, install /usr/bin/chromium or /usr/bin/google-chrome-stable (Google Chrome in /Applications on macOS), or run `npx playwright install chromium` (~/.cache/ms-playwright on Linux, ~/Library/Caches/ms-playwright on macOS).',
+    'No Chromium found. Set ULTIMATE_CHROMIUM, install /usr/bin/chromium or /usr/bin/google-chrome-stable, or run `npx playwright install chromium` (~/.cache/ms-playwright on Linux, ~/Library/Caches/ms-playwright on macOS).',
   )
 }
 
@@ -73,7 +72,18 @@ export function screenshotFile(home: string, cwd: string, path?: string) {
 }
 
 const droppedBrowserHint =
-  "The browser dropped its connection. If this repeats, a managed Mac's Chrome policy may disallow remote debugging (see extensions/browser/README.md): have the user run `npx playwright install chromium`, which Ultimate picks before Google Chrome; retrying does not fix it."
+  "The browser dropped its connection. If this repeats, a managed Mac's Chrome policy may disallow remote debugging (see extensions/browser/README.md): have the user run `npx playwright install chromium` and point ULTIMATE_CHROMIUM away from Google Chrome; retrying does not fix it."
+
+const recordingsKeptMs = 30 * 24 * 60 * 60 * 1000
+
+export async function sweepRecordings(home: string, now = Date.now()) {
+  const dir = join(home, 'recordings')
+  for (const name of (await readdir(dir).catch(ignoring(isMissing))) ?? []) {
+    const recordedAtMs = Number(/^(\d{13})-/.exec(name)?.[1])
+    if (recordedAtMs && now - recordedAtMs > recordingsKeptMs)
+      await rm(join(dir, name), { recursive: true, force: true })
+  }
+}
 
 const stepTimeoutMs = 30_000
 const untilTimeoutMs = 10_000
@@ -320,6 +330,20 @@ export default function browserExtension(host: ExtensionHost) {
             ]),
           ),
           screenshot: opt(bool()),
+          record: opt(
+            bool({
+              description:
+                'Record the page as a WebM video from load to the last step; the result names the clip (Video: <path>), which watch_video can judge.',
+            }),
+          ),
+          slow: opt(
+            int({
+              minimum: 2,
+              maximum: 20,
+              description:
+                'Slow the CPU down this many times, like a slow phone, so a one-frame glitch lasts long enough to see. Only when asked.',
+            }),
+          ),
         }),
         async execute(args, api, context) {
           const waits = args.steps.reduce(
@@ -494,6 +518,8 @@ export default function browserExtension(host: ExtensionHost) {
       height?: number
       theme?: 'light' | 'dark'
       timeoutMs?: number
+      record?: boolean
+      slow?: number
     },
     waits: number,
     api: { output(text: string): void; env?: { cwd: string } },
@@ -513,6 +539,16 @@ export default function browserExtension(host: ExtensionHost) {
     >,
   ) {
     const outcomes: string[] = []
+    const errors = new Map<string, number>()
+    let omitted = 0
+    const recordError = (line: string) => {
+      if (errors.size >= 10 && !errors.has(line)) omitted++
+      else errors.set(line, (errors.get(line) ?? 0) + 1)
+    }
+    const diagnostics = () => [
+      ...Array.from(errors, ([line, count]) => (count === 1 ? line : `${line} (×${count})`)),
+      ...(omitted ? [`${omitted} more error${omitted === 1 ? '' : 's'} omitted`] : []),
+    ]
     let isolated: BrowserContext | undefined
     let page: Page | undefined
     const stepMs = args.timeoutMs ?? stepTimeoutMs
@@ -581,23 +617,34 @@ export default function browserExtension(host: ExtensionHost) {
       }
       const browser = await within(coldLaunchAndPageSetupMs, state.launched)
       context.abortSignal?.throwIfAborted()
+      const viewport = { width: args.width ?? 1440, height: args.height ?? 900 }
+      const recordings = join(host.home, 'recordings', `${Date.now()}-${randomUUID()}`)
+      if (args.record) await sweepRecordings(host.home)
       isolated = await within(
         coldLaunchAndPageSetupMs,
         browser.newContext({
-          viewport: { width: args.width ?? 1440, height: args.height ?? 900 },
+          viewport,
           colorScheme: args.theme,
+          ...(args.record ? { recordVideo: { dir: recordings, size: viewport } } : {}),
         }),
       )
       context.abortSignal?.addEventListener('abort', abort, { once: true })
       page = await within(coldLaunchAndPageSetupMs, isolated.newPage())
+      if (args.slow)
+        await within(
+          coldLaunchAndPageSetupMs,
+          isolated
+            .newCDPSession(page)
+            .then((cdp) => cdp.send('Emulation.setCPUThrottlingRate', { rate: args.slow! })),
+        )
       deadline = Date.now() + totalMs
       page.setDefaultTimeout(stepMs)
       page.setDefaultNavigationTimeout(stepMs)
       context.abortSignal?.throwIfAborted()
       page.on('console', (message) => {
-        if (message.type() === 'error') outcomes.push(`Console error: ${message.text()}`)
+        if (message.type() === 'error') recordError(`Console error: ${message.text()}`)
       })
-      page.on('pageerror', (error) => outcomes.push(`Page error: ${error.message}`))
+      page.on('pageerror', (error) => recordError(`Page error: ${error.message}`))
       const url = new URL(args.url ?? '', host.system().process.url).href
       await guard(
         page.addInitScript(() => {
@@ -619,16 +666,20 @@ export default function browserExtension(host: ExtensionHost) {
       const title = await guard(page.title())
       const maps = new Map()
       const readFromRedirectedOrigin = fetchAssets(new URL(page.url()).origin)
-      outcomes.splice(
-        0,
-        outcomes.length,
-        ...(await guard(
-          Promise.all(
-            outcomes.map((outcome) => sourceFrames(outcome, readFromRedirectedOrigin, maps)),
+      const results = await guard(
+        Promise.all(
+          [...outcomes, ...diagnostics()].map((outcome) =>
+            sourceFrames(outcome, readFromRedirectedOrigin, maps),
           ),
-        )),
+        ),
       )
       context.abortSignal?.throwIfAborted()
+      const video = args.record ? page.video() : null
+      if (video) {
+        await closeContextOrRelaunchBrowser(isolated)
+        isolated = undefined
+        results.push(`Video: ${await within(closeTimeoutMs, video.path())}`)
+      }
       return {
         structuredOutput: {
           title,
@@ -640,14 +691,14 @@ export default function browserExtension(host: ExtensionHost) {
                 file: result.file,
               }
             : {}),
-          outcomes,
+          outcomes: results,
         },
         output: [
           ...(result?.note ? [{ type: 'text' as const, text: result.note }] : []),
           ...(result?.image ? [result.image] : []),
           {
             type: 'text' as const,
-            text: [`Title: ${title}`, ...(result ? [`PNG: ${result.file}`] : []), ...outcomes].join(
+            text: [`Title: ${title}`, ...(result ? [`PNG: ${result.file}`] : []), ...results].join(
               '\n',
             ),
           },
@@ -669,6 +720,7 @@ export default function browserExtension(host: ExtensionHost) {
               ...(dropped ? [droppedBrowserHint] : []),
               ...outcomes,
               ...notSent,
+              ...diagnostics(),
             ].join('\n'),
           },
         ],

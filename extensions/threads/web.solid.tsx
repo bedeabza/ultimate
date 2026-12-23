@@ -1,6 +1,6 @@
 import type { ConversationId, EntryId, EntryRecord } from '@earendil-works/pi-durable'
 import { MessagesSquare, X } from '@lucide/solid'
-import { createMemo, Show, useContext } from 'solid-js'
+import { createMemo, createSignal, Show, useContext } from 'solid-js'
 import { Button } from '@/components/ui/button.solid.tsx'
 import {
   api,
@@ -36,8 +36,11 @@ import { StartEntry } from './entries.shared.ts'
 import { Kbd } from '@/components/ui/kbd.solid.tsx'
 import { Toggle } from '@/components/ui/toggle.solid.tsx'
 import { featureAccent } from '../../lib/conversation-ref.web.ts'
-import { ConcludeAction, FeatureTag, useConcluded } from '../conversations/ui.solid.tsx'
+import { FeatureTag, useConcluded } from '../conversations/ui.solid.tsx'
 import { ThreadDoc } from '../conversations/refs.ts'
+import type { Item } from '../inbox/refs.ts'
+import { TodoActions } from '../inbox/ui.solid.tsx'
+import { StandingAction } from '../subagents/refs.ts'
 import { handoffOf } from '../lineage/ui.solid.tsx'
 import { ThreadStartCard } from '../messages/ui.solid.tsx'
 import { UnderRow, Unlisted } from '../sidebar/ui.solid.tsx'
@@ -163,13 +166,47 @@ function ThreadAction(props: { entry: EntryRecord; text: string }) {
   )
 }
 
+function TodoThreadAction(props: {
+  item: Item
+  prompt: string
+  run: (action: Promise<unknown>) => Promise<unknown>
+}) {
+  const { open } = useOpenThread()
+  const [busy, setBusy] = createSignal(false)
+  const start = async (source: string, text: string) => {
+    if (busy()) return
+    setBusy(true)
+    try {
+      const id = await api.action(StandingAction, { name: 'ultimate' })
+      const { id: thread } = await writingAs(source, () =>
+        api.action(StartAction, { source: id, text }),
+      )
+      writingAs(source, () => {
+        showSurface('agent')
+        switchConversation(id)
+        open(id, { thread })
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Button
+      aria-label={`${props.item.owner === 'user' ? 'Ask @ultimate to help with' : 'Have @ultimate work on'} #${props.item.id} in a thread`}
+      class="text-muted-foreground"
+      disabled={busy()}
+      onClick={(_, details) => props.run(start(details.source, props.prompt))}
+      size="sm"
+      variant="ghost"
+    >
+      <MessagesSquare class="size-3.5" />
+      {props.item.owner === 'user' ? 'Ask in a thread' : 'Work in a thread'}
+    </Button>
+  )
+}
+
 function ThreadPanel() {
   const { shown, current, open, close } = useOpenThread()
-  const conclude = async (id: ConversationId) => {
-    await api.action(ConcludeAction, { ids: [id] })
-    close(shown()!)
-    closePanel()
-  }
   return (
     <section aria-label="Thread" class="flex h-full min-h-0 flex-col bg-background">
       <Show
@@ -198,7 +235,7 @@ function ThreadPanel() {
             {(id) => (
               <ScopedConversation id={id}>
                 <PanelHeader
-                  onClose={() => conclude(id)}
+                  onClose={closePanel}
                   source={shown()!}
                   thread={id}
                   title={<ThreadTitle id={id} />}
@@ -223,7 +260,7 @@ function PanelHeader(props: {
   source: ConversationId
   thread?: ConversationId
   title: string | ReturnType<typeof ThreadTitle>
-  onClose: () => Promise<unknown> | void
+  onClose: () => void
 }) {
   const featureOf = useThreadFeature()
   const concluded = useConcluded()
@@ -265,13 +302,13 @@ function PanelHeader(props: {
         of #{props.source}
       </Button>
       <Button
-        aria-label={props.thread ? `Close thread #${props.thread}` : 'Discard new thread'}
+        aria-label={props.thread ? `Hide thread #${props.thread}` : 'Discard new thread'}
         class="ml-auto size-7 shrink-0 text-muted-foreground"
         onClick={() => props.onClose()}
         size="icon"
         title={
           props.thread
-            ? `Close: concludes the thread; its branches report to #${props.source} from then on`
+            ? 'Hide this panel; a running answer carries on'
             : 'Discard: nothing was sent'
         }
         variant="ghost"
@@ -446,5 +483,6 @@ export default defineWebExtension({
     }),
     provide(TranscriptMark, RepliesMark),
     provide(UnderRow, SidebarThreads),
+    provide(TodoActions, TodoThreadAction),
   ],
 })

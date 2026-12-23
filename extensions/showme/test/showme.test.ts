@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import {
   fauxAssistantMessage,
   fauxProvider,
@@ -25,8 +25,11 @@ import { Branch } from '../../lineage/api.ts'
 import { Messages, MessageSent } from '../../messages/api.ts'
 import { createChild } from '../../subagents/children.ts'
 import type { SubagentsService } from '../../subagents/api.ts'
+import { SubmitAfter, submitAfter } from '../../conversations/submit.ts'
 import { gather } from '../gather.ts'
+import { VerdictEntry } from '../refs.ts'
 import showme, { actions, Scripts } from '../server.ts'
+import { verdictTool } from '../verdict.ts'
 
 const previewUrl = 'http://ultimate.localhost:12345'
 const words = 'Make filtering easy.'
@@ -89,6 +92,7 @@ async function fixture() {
     stopReason: 'stop',
   }))
   services.provided.set('conversations', {
+    submitAfter,
     summaryModel: async () => ({ provider: 'faux', id: 'test', thinking: 'off' }),
     askSummaryModel: rewrite,
     setAutomaticSummaries: async () => {},
@@ -113,6 +117,7 @@ async function fixture() {
   prepared.registry.install(
     defineExtension({ name: 'browser', tools: [fakeTool('browser'), fakeTool('screenshot')] }),
   )
+  prepared.registry.install(defineExtension({ name: 'conversations', tasks: [SubmitAfter] }))
   prepared.registry.install(showme(host))
   opened = await prepared.open()
   await events.start()
@@ -148,6 +153,7 @@ async function fixture() {
   const script = async (id: ConversationId, message: number) =>
     (await opened.harness.snapshot(Scripts, id, context))?.[message]
   return {
+    root,
     host,
     h: opened.harness,
     faux,
@@ -479,4 +485,70 @@ it('ends a recording as reported, never ready, once ShowMe reports a problem wit
   expect(f.sent).toMatchObject([
     { to: `#${branch}`, text: expect.stringContaining('The sort menu throws an error.') },
   ])
+})
+
+it("shows a tester's verdict as a card in its owner's conversation, and links the rerun after a fix to it", async () => {
+  const f = await fixture()
+  const coordinator = await f.branch()
+  const tester = await f.h.commit(async (tx) => {
+    const anchor = await tx.createTask(SubmitAfter, { draft: { type: 'continue' } } as never, {
+      ownership: { kind: 'conversation' },
+      conversationId: coordinator,
+      background: true,
+    })
+    return (await tx.createConversation({ ownership: { kind: 'task', taskId: anchor } })).id
+  }, context)
+  const verdict = verdictTool(f.host)
+  const clip = join(f.root, 'recordings', '1797000000000-a', 'page.webm')
+  await mkdir(dirname(clip), { recursive: true })
+  await writeFile(clip, 'webm bytes')
+  let call = 0
+  const say = (args: Record<string, unknown>) =>
+    verdict.execute(
+      {
+        finding: 'The heading flips on load.',
+        why: 'Seen at 1.7 s.',
+        routes: ['Open the conversation'],
+        clips: [
+          {
+            path: clip,
+            width: 412,
+            verdict: args.verdict,
+            evidence: [{ from: 1.7, to: 1.74, what: '✓ Final answer, then Ultimate' }],
+            unexpected: [],
+          },
+        ],
+        ...args,
+      } as never,
+      { conversationId: tester, callId: `call-${++call}` } as never,
+      context,
+    )
+  const cards = async () =>
+    (
+      await (await f.h.conversation(coordinator, context))!.entries({}, 100, undefined, context)
+    ).items.filter(({ kind }) => kind === VerdictEntry.kind)
+  await say({ verdict: 'hit' })
+  await until(async () => (await cards()).length === 1)
+  const [hit] = await cards()
+  expect(hit.data).toMatchObject({ verdict: 'hit', tester })
+  expect(hit.model).toBeUndefined()
+  await expect(say({ verdict: 'not_hit', before: 1 })).rejects.toThrow('is not a verdict card')
+  await expect(say({ verdict: 'fixed' })).rejects.toThrow('pass before')
+  await say({ verdict: 'fixed', before: hit.id })
+  await until(async () => (await cards()).length === 2)
+  expect((await cards()).find((card) => card.id !== hit.id)?.data).toMatchObject({
+    verdict: 'fixed',
+    before: {
+      entry: hit.id,
+      verdict: 'hit',
+      clips: [{ width: 412, path: expect.stringContaining('page.webm') }],
+    },
+  })
+  await expect(
+    verdict.execute(
+      { finding: 'x', verdict: 'hit', why: 'x', clips: [], routes: ['x'] },
+      { conversationId: coordinator, callId: 'own' } as never,
+      context,
+    ),
+  ).rejects.toThrow('only a tester a coordinator started')
 })

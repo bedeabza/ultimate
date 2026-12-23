@@ -22,6 +22,7 @@ const harness = vi.hoisted(() => ({
   failPinReads: false,
   release: [] as (() => void)[],
   wide: true,
+  coarse: false,
 }))
 vi.mock('../../../../web/src/sdk/client.ts', async () => {
   const { createStore } = await import('../../../../web/src/sdk/store.ts')
@@ -87,7 +88,9 @@ vi.stubGlobal(
   (query: string) =>
     ({
       get matches() {
-        return harness.wide && query.includes('min-width')
+        return query === '(pointer: coarse)'
+          ? harness.coarse
+          : harness.wide && query.includes('min-width')
       },
       addEventListener: (_: string, listener: () => void) => viewportChanges.add(listener),
       removeEventListener: (_: string, listener: () => void) => viewportChanges.delete(listener),
@@ -127,6 +130,8 @@ beforeEach(async () => {
   harness.slowWrites.length = 0
   harness.failPinReads = false
   resize(true)
+  harness.coarse = false
+  store.setUi({ dialogs: {} })
   harness.projects = [
     { name: 'ultimate', url: 'http://127.0.0.1:4747', current: true, busy: 1, waiting: 0 },
     {
@@ -177,8 +182,12 @@ it('lists projects by name, leaves the current project unfocusable, and an agent
   expect(rows.map((row) => [row.dataset.project, row.getAttribute('href'), row.ariaLabel])).toEqual(
     [
       ['ultimate', null, 'Ultimate · :4747 · working · this tab'],
-      ['ultimate-eval', 'http://127.0.0.1:4748/', 'Ultimate Eval · :4748 · 2 for you'],
-      ['my-app', 'http://127.0.0.1:4750/', 'My App · owner/my-app · :4750'],
+      [
+        'ultimate-eval',
+        'http://127.0.0.1:4748/?conversation=',
+        'Ultimate Eval · :4748 · 2 for you',
+      ],
+      ['my-app', 'http://127.0.0.1:4750/?conversation=', 'My App · owner/my-app · :4750'],
     ],
   )
   const currentRow = container.querySelector<HTMLButtonElement>('button[aria-current="page"]')!
@@ -417,10 +426,10 @@ it('groups other machines under their label, links them to their tailnet address
   const rows = [...container.querySelectorAll<HTMLElement>('[data-project]')]
   expect(rows.map((row) => [row.getAttribute('href'), row.ariaLabel])).toEqual([
     [null, 'Ultimate · :4747 · working · this tab'],
-    ['http://127.0.0.1:4748/', 'Ultimate Eval · :4748 · 2 for you'],
-    ['http://127.0.0.1:4750/', 'My App · owner/my-app · :4750'],
-    ['https://laptop.tail1234.ts.net:4747/', 'My App · laptop · :4747 · working'],
-    ['https://tower.tail1234.ts.net:4748/', 'Game · :4748 · offline'],
+    ['http://127.0.0.1:4748/?conversation=', 'Ultimate Eval · :4748 · 2 for you'],
+    ['http://127.0.0.1:4750/?conversation=', 'My App · owner/my-app · :4750'],
+    ['https://laptop.tail1234.ts.net:4747/?conversation=', 'My App · laptop · :4747 · working'],
+    ['https://tower.tail1234.ts.net:4748/?conversation=', 'Game · :4748 · offline'],
   ])
   expect(container.querySelector('[title="tower · offline"]')?.textContent).toContain('offline')
   expect(container.querySelector('[title="laptop"]')).not.toBeNull()
@@ -466,6 +475,35 @@ it('opens the picker from the phone button with the rail’s projects grouped by
   expect(dialog.textContent).toContain('This machine')
   expect(dialog.textContent).toContain('toweroffline')
 })
+
+it.each([true, false])(
+  'opens the picker with touch keyboard = %s without changing tap-to-search',
+  async (coarse) => {
+    resize(false)
+    harness.coarse = coarse
+    const container = renderSolid(() => (
+      <>
+        <PhoneButton />
+        <Picker />
+      </>
+    ))
+    await advance(100)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    container.querySelector<HTMLButtonElement>('[aria-label="Open project picker"]')!.click()
+    await advance(100)
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const input = dialog.querySelector<HTMLInputElement>('[aria-label="Search projects"]')!
+    expect(document.activeElement).toBe(coarse ? dialog : input)
+
+    input.focus()
+    expect(document.activeElement).toBe(input)
+    input.setRangeText('my-app')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await advance(100)
+    expect(dialog.textContent).toContain('My App')
+    expect(dialog.textContent).not.toContain('Ultimate Eval')
+  },
+)
 
 it('unfolds a row’s stats only after resting 400 ms on its swatch, swaps them at once to the next swatch, and folds them on leaving', async () => {
   harness.pinned = true

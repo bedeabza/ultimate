@@ -13,9 +13,11 @@ Declared in `points.web.ts`, so optional extensions add to the sidebar without i
 - `sidebar.unlisted`: conversations left out of every list (threads names every thread; `listed.web.ts`).
 - `sidebar.preview-up`: whether a branch has a preview running (instance provides it), shown as `preview up`.
 
-It renders conversations' points (`conversations.phase`) and the
-`sidebar.top` slot. Rows open conversations through `shell.switchConversation`, which brings the Agent surface back from
-another surface such as lineage's Memory.
+It renders the `sidebar.top` slot. Rows open conversations through `shell.switchConversation`, which brings the Agent surface back from
+another surface such as lineage's Memory. `⌘`-clicking (Ctrl-clicking on Linux/Windows) a sidebar row inserts its
+reference (`#<id>`, `@<name>` for standing agents, or `#<from>/<entry>` for a landed row) into the active composer and
+focuses it without switching conversations. Typing `#` in the composer opens a reference picker sorted with running
+conversations first (`ReferencePicker`, a `composer` renderer).
 
 ## Project colours
 

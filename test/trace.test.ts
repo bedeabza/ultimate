@@ -328,6 +328,36 @@ it('records a failed model call by classification only, never the provider messa
   trace.close()
 })
 
+it('records responseModel in a model trace result when the provider returns one', async () => {
+  const trace = callTrace(join(await temp(), 'trace.sqlite'))
+  trace.open()
+  try {
+    const faux = fauxProvider()
+    const collection = createModels()
+    collection.setProvider(faux.provider)
+    const models = guardToolArguments(collection, {
+      begin: trace.begin,
+      conversationOf: () => undefined,
+    })
+    const model = collection.getModel('faux', 'faux-1')!
+    faux.setResponses([
+      { ...fauxAssistantMessage('routed'), responseModel: 'routed-target-1' },
+      fauxAssistantMessage('direct'),
+    ])
+    await models.completeSimple(model, { messages: [] })
+    await models.completeSimple(model, { messages: [] })
+    await until(() => trace.reader.query().length === 2)
+    const [routed, direct] = trace.reader.query()
+    expect(JSON.parse(routed.result!)).toMatchObject({
+      stopReason: 'stop',
+      responseModel: 'routed-target-1',
+    })
+    expect(JSON.parse(direct.result!)).not.toHaveProperty('responseModel')
+  } finally {
+    trace.close()
+  }
+})
+
 it('writes a repeated trace-starting action or service call once a minute and counts the rest; failures always', async () => {
   const trace = callTrace(join(await temp(), 'trace.sqlite'))
   trace.open()
@@ -587,10 +617,11 @@ it('keeps the newest rows within the cap, drops old ones, and records nothing wh
   const trace = callTrace(file, { rows: 10, days: 7 })
   expect(trace.run(call('closed'), () => 42)).toBe(42)
   trace.open()
+  trace.run(call('one'), () => 'one')
   const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() - 8 * 864e5)
   trace.run(call('old'), () => 0)
   clock.mockRestore()
-  for (const name of ['one', 'two', 'three', 'four']) trace.run(call(name), () => name)
+  for (const name of ['two', 'three', 'four']) trace.run(call(name), () => name)
   expect(trace.reader.query().map((row) => row.name)).toEqual([
     'old',
     'one',
@@ -601,7 +632,7 @@ it('keeps the newest rows within the cap, drops old ones, and records nothing wh
   trace.close()
   expect(trace.run(call('after close'), () => 'still runs')).toBe('still runs')
   expect(trace.reader.query()).toEqual([])
-  // Reopening applies retention: first the age, then the row cap.
+  // Reopening applies retention: first the age, which leaves a gap where 'old' was, then the row cap.
   trace.open()
   expect(trace.reader.query().map((row) => row.name)).toEqual(['one', 'two', 'three', 'four'])
   trace.close()
