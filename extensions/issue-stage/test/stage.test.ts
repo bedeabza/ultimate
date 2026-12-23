@@ -1,4 +1,9 @@
 import { expect, it } from 'vitest'
+import type { ActionContext } from '../../../server/actions.ts'
+import { apis, createTestExtensionHost } from '../../../test/helpers.ts'
+import { McpApi } from '../../mcp/api.ts'
+import type { McpCallRequest, McpCallResult } from '../../mcp/api.ts'
+import { actions } from '../server.ts'
 import { babysatIssue, stageOf, toneOf } from '../stage.shared.ts'
 
 const babysit = (name: string, subscribers: (number | string)[]) => ({ name, subscribers })
@@ -59,5 +64,29 @@ it('reads the stage from a Linear issue and marks one that came back from QA', (
   expect(toneOf(stageOf('X-1', linear('Merged to master', 'completed', []), 1))).toBe('done')
   expect(() => stageOf('X-1', '{"title":"no status"}', 1)).toThrow(
     'Linear returned no status for X-1',
+  )
+})
+
+it("reads the stage through mcp's Linear get_issue, and reports its failure", async () => {
+  const services = apis()
+  const calls: McpCallRequest[] = []
+  let reply: McpCallResult = {
+    output: [{ type: 'text', text: linear('Testing', 'started', ['Testing']) }],
+    isError: false,
+  }
+  services.implement(McpApi, { call: async (request) => (calls.push(request), reply) })
+  const ctx = { host: createTestExtensionHost(services) } as ActionContext
+  expect(await actions.stage({ issue: 'YAR-7' }, ctx)).toMatchObject({
+    issue: 'YAR-7',
+    status: 'Testing',
+  })
+  expect(calls).toEqual([{ server: 'linear', tool: 'get_issue', args: { id: 'YAR-7' } }])
+  reply = { output: [{ type: 'text', text: 'Not signed in' }], isError: true }
+  await expect(actions.stage({ issue: 'YAR-7' }, ctx)).rejects.toThrow(
+    'Linear get_issue YAR-7 failed: Not signed in',
+  )
+  const off = { host: createTestExtensionHost(apis()) } as ActionContext
+  await expect(actions.stage({ issue: 'YAR-7' }, off)).rejects.toThrow(
+    'mcp extension, which is off',
   )
 })

@@ -16,7 +16,9 @@ export const actions = {
       { server: 'linear', tool: 'get_issue', args: { id: issue } },
       signal,
     )
-    const text = result.output.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+    const text = result.output
+      .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+      .join('\n')
     if (result.isError) throw new Error(`Linear get_issue ${issue} failed: ${text}`)
     return stageOf(issue, text, Date.now())
   }),
