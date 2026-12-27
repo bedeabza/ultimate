@@ -10,6 +10,7 @@ Declared in `points.web.ts`, so optional extensions add to the sidebar without i
 
 - `sidebar.under-ultimate`: rows under @ultimate's (the Inbox fills it).
 - `sidebar.under-row`: rows under a conversation's row .
+- `sidebar.row-meta`: labels in an In flight row's metadata line, after its feature tag (issue-stage's Linear stage).
 - `sidebar.unlisted`: conversations left out of every list (threads names every thread; `listed.web.ts`).
 - `sidebar.preview-up`: whether a branch has a preview running (instance provides it), shown as `preview up`.
 

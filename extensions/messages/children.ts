@@ -10,9 +10,12 @@ import { LiveDoc } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '../../server/extensions.ts'
 import { ConversationsApi } from '../conversations/api.ts'
 import { Subagents } from '../subagents/api.ts'
+import { withoutPlaceholder } from './answer.ts'
 
 const textOf = (message: AssistantMessage | undefined) =>
-  (message?.content ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('')
+  withoutPlaceholder(
+    (message?.content ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''),
+  )
 
 export async function childOf(tx: Tx, id: ConversationId) {
   const parent = (await tx.conversation(id))?.owner?.conversationId
