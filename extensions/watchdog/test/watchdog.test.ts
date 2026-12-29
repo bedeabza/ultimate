@@ -28,7 +28,14 @@ import {
   ROOT_CONVERSATION_ID,
 } from '@earendil-works/pi-durable'
 import { afterEach, expect, it } from 'vitest'
-import watchdog, { diagnose, RETRY_DELAYS_MS, WAKE_POLL_MS } from '../server.ts'
+import watchdog, {
+  diagnose,
+  OFFLINE_CHECKS_MS,
+  OFFLINE_NOTE_AFTER_MS,
+  RETRY_DELAYS_MS,
+  unreachable,
+  WAKE_POLL_MS,
+} from '../server.ts'
 import { createWake, SETTLE_MS, TICK_MS } from '../wake.ts'
 import { LEFT_OUT, REFUSAL_HINT } from '../refusal.ts'
 import { WatchdogApi } from '../api.ts'
@@ -111,12 +118,14 @@ async function fixture(
   } as unknown as Parameters<typeof subagents>[0]
   const backendForStop = subagents(subagentsHost)
   let tick = () => {}
+  const unreachableHosts = new Set<string>()
   const wake = createWake({
     now: () => now,
     every: (next) => {
       tick = next
       return () => {}
     },
+    online: async (url) => !unreachableHosts.has(new URL(url).hostname),
   })
   const original = watchdog(host, wake)
   const backend = {
@@ -310,6 +319,8 @@ async function fixture(
       now += ms
       harness.resume()
     },
+    /** Hosts the reachability check cannot connect to. */
+    unreachableHosts,
     /** The wake ticker's first tick after a suspension. */
     tick: () => tick(),
     now: () => now,
@@ -1393,4 +1404,182 @@ it('still reports a run with no model at once when it fails while the host sleep
     retried: false,
   })
   expect((await f.tasks())[0].input).not.toHaveProperty('cutOffBySleep')
+})
+
+const dnsOffline = 'Connection error.: getaddrinfo ENOTFOUND api.anthropic.com'
+const refreshOffline =
+  'OAuth refresh failed for anthropic: Anthropic token refresh request failed. url=https://platform.claude.com/v1/oauth/token; details=TypeError: fetch failed; cause=Error: getaddrinfo ENOTFOUND platform.claude.com; code=ENOTFOUND; errno=-3008'
+const weekly = 'Automation A8 "Weekly self-improvement" fired'
+const fired = (name: string) => ({
+  kind: 'automations.fired',
+  data: { id: 'A1', name, text: '' },
+})
+
+it.each([
+  [dnsOffline, 'https://api.anthropic.com'],
+  [refreshOffline, 'https://platform.claude.com'],
+  [
+    'OAuth refresh failed for anthropic: Anthropic token refresh request failed. url=https://platform.claude.com/v1/oauth/token; details=TypeError: fetch failed; cause=ConnectTimeoutError: Connect Timeout Error (attempted address: platform.claude.com:443, timeout: 10000ms); code=UND_ERR_CONNECT_TIMEOUT',
+    'https://platform.claude.com:443',
+  ],
+  [
+    'Connection error.: connect EHOSTUNREACH 2607:6bc0::10:443 - Local (:::58480)',
+    'https://[2607:6bc0::10]:443',
+  ],
+  [overloaded, undefined],
+])('names the host a network error could not reach: %s', (text, url) => {
+  expect(unreachable(text)).toBe(url)
+})
+
+// kb, Dec 27-28: a fire whose login refresh failed without a network was reported as "log in again" and never resumed,
+// and the continuation of the weekly pass went out 62 s into a DarkWake on the charger, with no network.
+it('holds a fire whose login refresh failed offline through a long DarkWake, and resumes it once when the host answers', async () => {
+  let online = false
+  const seen: string[] = []
+  const f = await fixture((transcript) => {
+    seen.push(inputText(transcript))
+    return online ? fauxAssistantMessage('weekly pass done') : error(refreshOffline)
+  })
+  const branch = await f.conversation('@chief')
+  f.unreachableHosts.add('platform.claude.com')
+  f.suspend(30 * 60_000)
+  await (
+    await (await f.harness.conversation(branch, context))!.submit(
+      { type: 'input', content: weekly, entry: fired('Weekly self-improvement') },
+      context,
+    )
+  ).wait(context)
+  await until(async () => (await f.tasks()).length === 1)
+  expect((await f.tasks())[0].input).toMatchObject({
+    temporary: true,
+    retries: 0,
+    offline: { url: 'https://platform.claude.com' },
+  })
+  expect((await f.tasks())[0].input).not.toHaveProperty('hint')
+  f.suspend(6 * HOURS)
+  f.tick()
+  for (let minute = 0; minute < 15; minute++) {
+    f.advance(60_000)
+    await f.harness.waitForIdle(context)
+  }
+  expect(seen).toHaveLength(1)
+  online = true
+  f.unreachableHosts.clear()
+  f.advance(OFFLINE_CHECKS_MS.at(-1)!)
+  await until(async () => seen.length === 2)
+  await until(async () => (await f.tasks()).every((task) => task.state.status === 'terminal'))
+  expect(seen[1]).toContain('platform.claude.com could not be reached')
+  expect(seen[1]).toContain('"Weekly self-improvement" once')
+  expect(seen[1]).toContain('check what you already did and do not redo it')
+  expect(await continuations(f, branch)).toHaveLength(1)
+  expect(await f.entries()).toHaveLength(0)
+})
+
+// kb, Dec 28 07:00: awake with the lid open and no network, a run spent the 1, 5, 15 and 30 minute ladder and was
+// never resumed.
+it('waits out a network outage while awake without spending the ladder, then resumes once with the missed fires', async () => {
+  let online = false
+  const seen: string[] = []
+  const f = await fixture((transcript) => {
+    seen.push(inputText(transcript))
+    return online ? fauxAssistantMessage('caught up') : error(dnsOffline)
+  })
+  const branch = await f.conversation('@chief')
+  f.unreachableHosts.add('api.anthropic.com')
+  await (await f.submit(branch, 'Automation A10 "Hourly mail triage" fired')).wait(context)
+  await f.sleeping()
+  for (let hour = 0; hour < 2; hour++) {
+    f.advance(HOURS)
+    await f.harness.commit((tx) => tx.appendEntry(branch, fired('Hourly mail triage')), context)
+  }
+  await f.harness.waitForIdle(context)
+  expect(seen).toHaveLength(1)
+  online = true
+  f.unreachableHosts.clear()
+  f.advance(OFFLINE_CHECKS_MS.at(-1)!)
+  await until(async () => seen.length === 2)
+  await until(async () => (await f.tasks()).every((task) => task.state.status === 'terminal'))
+  expect(seen[1]).toContain('api.anthropic.com could not be reached from ')
+  expect(seen[1]).toContain('"Hourly mail triage" 2 times')
+  expect(await f.entries()).toHaveLength(0)
+})
+
+it('notes a run once after two hours awake and offline, not counting sleep, and still resumes it by itself', async () => {
+  let online = false
+  const seen: string[] = []
+  const f = await fixture((transcript) => {
+    seen.push(inputText(transcript))
+    return online ? fauxAssistantMessage('ok') : error(dnsOffline)
+  })
+  const branch = await f.conversation('Triage')
+  f.unreachableHosts.add('api.anthropic.com')
+  await (await f.submit(branch, 'hello')).wait(context)
+  await f.sleeping()
+  const awake = async (ms: number) => {
+    for (let at = 0; at < ms; at += OFFLINE_CHECKS_MS.at(-1)!) {
+      f.advance(OFFLINE_CHECKS_MS.at(-1)!)
+      await until(async () => (await f.tasks()).every((task) => task.state.status !== 'running'))
+    }
+  }
+  const notes = () => f.entries(f.ultimate, 'watchdog.offline')
+  await awake(HOURS)
+  f.suspend(5 * HOURS)
+  f.tick()
+  await awake(OFFLINE_NOTE_AFTER_MS - HOURS - 15 * 60_000)
+  expect(await notes()).toHaveLength(0)
+  await awake(HOURS)
+  expect(await notes()).toHaveLength(1)
+  expect((await notes())[0].data).toMatchObject({
+    conversation: branch,
+    title: 'Triage',
+    host: 'api.anthropic.com',
+  })
+  await awake(HOURS)
+  expect(await notes()).toHaveLength(1)
+  online = true
+  f.unreachableHosts.clear()
+  await awake(OFFLINE_CHECKS_MS.at(-1)!)
+  await until(async () => seen.length === 2)
+  expect(await f.entries()).toHaveLength(0)
+})
+
+it('holds only the runs whose provider is unreachable', async () => {
+  const seen: string[] = []
+  const f = await fixture((transcript) => {
+    const text = inputText(transcript)
+    seen.push(text)
+    if (text === 'on anthropic') return error(dnsOffline)
+    if (text === 'on openai')
+      return error('Connection error.: getaddrinfo ENOTFOUND api.openai.com')
+    return fauxAssistantMessage('ok')
+  })
+  f.unreachableHosts.add('api.anthropic.com')
+  const down = await f.conversation('Down')
+  const up = await f.conversation('Up')
+  await (await f.submit(down, 'on anthropic')).wait(context)
+  await (await f.submit(up, 'on openai')).wait(context)
+  await until(async () => (await f.tasks()).length === 2)
+  f.advance(OFFLINE_CHECKS_MS[0])
+  await until(async () => (await continuations(f, up)).length === 1)
+  f.advance(HOURS)
+  await f.harness.waitForIdle(context)
+  expect(await continuations(f, down)).toHaveLength(0)
+})
+
+it('still reports a real invalid_grant at once as a login problem', async () => {
+  const f = await fixture((transcript) =>
+    inputText(transcript) === 'fail'
+      ? error(
+          'OAuth refresh failed for anthropic: Anthropic token refresh request failed. url=https://platform.claude.com/v1/oauth/token; details=Error: HTTP request failed. status=400; body={"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}',
+        )
+      : fauxAssistantMessage('ok'),
+  )
+  const branch = await f.conversation('@sales')
+  f.unreachableHosts.add('platform.claude.com')
+  await (await f.submit(branch, 'fail')).wait(context)
+  await until(async () => (await f.entries()).length === 1)
+  expect((await f.entries())[0].data).toMatchObject({
+    retried: false,
+    hint: 'Log in to anthropic again: [Log in to a provider](#open-auth.login)',
+  })
 })

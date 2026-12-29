@@ -30,7 +30,7 @@ import { RunFailed } from '../inbox/api.ts'
 import { WatchdogApi } from './api.ts'
 import type { ReportedFailure } from './api.ts'
 import type { Failure } from './refs.ts'
-import { FailureEntry, LeftOutEntry, StandingFailureEntry } from './entries.shared.ts'
+import { FailureEntry, LeftOutEntry, OfflineEntry, StandingFailureEntry } from './entries.shared.ts'
 import { isRefusal, leaveOutSinceLastAnswer, REFUSAL_HINT } from './refusal.ts'
 import { checkpointEvery } from '../../shared/checkpoint.ts'
 import { createWake } from './wake.ts'
@@ -38,6 +38,24 @@ import type { Wake } from './wake.ts'
 
 export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000]
 export const FAILURE_LIMIT = 20
+export const OFFLINE_CHECKS_MS = [60_000, 2 * 60_000, 5 * 60_000]
+export const OFFLINE_NOTE_AFTER_MS = 2 * 60 * 60_000
+
+const NETWORK =
+  /ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|ECONNREFUSED|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT/
+
+export function unreachable(error: string) {
+  if (!NETWORK.test(error)) return undefined
+  const lookup = /getaddrinfo \w+ ([\w.-]+)/.exec(error)?.[1]
+  if (lookup) return `https://${lookup}`
+  const address = (/attempted address: ([^,)\s]+)/.exec(error) ??
+    /connect \w+ ([^\s)]+)/.exec(error))?.[1]
+  if (!address) return undefined
+  const split = address.lastIndexOf(':')
+  const [hostname, port] =
+    split < 0 ? [address, '443'] : [address.slice(0, split), address.slice(split + 1)]
+  return `https://${hostname.includes(':') ? `[${hostname}]` : hostname}:${port}`
+}
 
 const RETRY = 'watchdog-retry:'
 const continuedFailure = (input: SubmissionRecord) =>
@@ -149,7 +167,7 @@ export function diagnose(error: string, assistant?: AssistantMessage) {
       hint: `The ${provider ?? 'provider'} credential expired, so every retry fails the same way: ${expired.renewAt ? `generate a new one at ${expired.renewAt}` : `log in to ${provider ?? 'the provider'} again ([Log in to a provider](#open-auth.login))`}, then resume this conversation with a message`,
       temporary: false,
     }
-  if (/OAuth refresh failed|invalid_grant/i.test(error))
+  if (/OAuth refresh failed|invalid_grant/i.test(error) && !NETWORK.test(error))
     return {
       hint: `Log in to ${provider ?? 'the provider'} again: [Log in to a provider](#open-auth.login)`,
       temporary: false,
@@ -193,7 +211,7 @@ async function continuedFrom(
     )
     if (previous) {
       const input = previous.input as WatchdogInput
-      return input.cutOffBySleep
+      return input.cutOffBySleep || input.offline
         ? { retries: retriesOf(input) }
         : { retries: retriesOf(input) + 1, previous: input.error }
     }
@@ -291,22 +309,55 @@ type WatchdogInput = Failure & {
   until: number
   delivery?: true
   cutOffBySleep?: true
+  offline?: { url: string }
+}
+type Retry = {
+  phase: 'retry'
+  checks?: number
+  checkedAt?: number
+  awakeOffline?: number
+  noted?: true
+}
+type Checkpoint = { phase: 'wait' } | Retry | { phase: 'report' }
+
+const clock = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+
+async function missedSinceLastAnswer(tx: Tx, conversation: ConversationId) {
+  const fires: Record<string, number> = {}
+  let since: number | undefined
+  let cursor: Cursor | undefined
+  scan: do {
+    const page = await tx.scanEntries(
+      { conversationId: conversation, order: 'descending' },
+      100,
+      cursor,
+    )
+    for (const entry of page.items) {
+      const message = entry.model?.[0]
+      if (message?.role === 'assistant' && message.stopReason !== 'error') break scan
+      if (message) since = message.timestamp
+      if (entry.kind === 'automations.fired') {
+        const { name } = entry.data as { name: string }
+        fires[name] = (fires[name] ?? 0) + 1
+      }
+    }
+    cursor = page.next
+  } while (cursor)
+  return { fires, since }
 }
 
 export const WAKE_POLL_MS = 60_000
 export const SLEEP_CUTS_OFF_WITHIN_MS = 10 * 60_000
 
 export default function watchdog(host: ExtensionHost, wake: Wake = createWake()) {
-  const Watchdog = defineTask<
-    WatchdogInput,
-    { phase: 'wait' } | { phase: 'retry' } | { phase: 'report' },
-    null
-  >({
+  const Watchdog = defineTask<WatchdogInput, Checkpoint, null>({
     name: 'watchdog.failure',
     version: 1,
     initial: (input) => ({
       phase:
-        input.cutOffBySleep || (input.temporary && retriesOf(input) < RETRY_DELAYS_MS.length)
+        input.cutOffBySleep ||
+        input.offline ||
+        (input.temporary && retriesOf(input) < RETRY_DELAYS_MS.length)
           ? 'wait'
           : 'report',
     }),
@@ -336,12 +387,67 @@ export default function watchdog(host: ExtensionHost, wake: Wake = createWake())
         }, ctx)
         if (!retryAlreadySubmitted && !movedOn) {
           const now = runtime.now()
+          const { checkpoint } = task.state
+          const { offline } = task.input
           if (wake.asleep(now, now))
-            return runtime.sleepUntil(now + WAKE_POLL_MS, { phase: 'retry' }, ctx)
+            return runtime.sleepUntil(
+              now + WAKE_POLL_MS,
+              { ...checkpoint, phase: 'retry', ...(offline ? { checkedAt: now } : {}) },
+              ctx,
+            )
+          if (offline && !(await wake.online(offline.url))) {
+            const checks = checkpoint.checks ?? 0
+            const awakeOffline =
+              (checkpoint.awakeOffline ?? 0) +
+              (checkpoint.checkedAt !== undefined && !wake.asleep(checkpoint.checkedAt, now)
+                ? now - checkpoint.checkedAt
+                : 0)
+            const note = !checkpoint.noted && awakeOffline >= OFFLINE_NOTE_AFTER_MS
+            if (note)
+              await (await runtime.conversation(task.input.recipient, ctx))!.submit(
+                {
+                  type: 'write',
+                  requestId: `watchdog-offline:${failedTask}`,
+                  entry: {
+                    kind: OfflineEntry.kind,
+                    data: {
+                      conversation,
+                      title: task.input.title,
+                      host: new URL(offline.url).hostname,
+                      since: task.input.until - WAKE_POLL_MS,
+                    },
+                  },
+                },
+                ctx,
+              )
+            return runtime.sleepUntil(
+              now + OFFLINE_CHECKS_MS[Math.min(checks, OFFLINE_CHECKS_MS.length - 1)],
+              {
+                phase: 'retry',
+                checks: checks + 1,
+                checkedAt: now,
+                awakeOffline,
+                ...(checkpoint.noted || note ? { noted: true as const } : {}),
+              },
+              ctx,
+            )
+          }
+          let held = ''
+          if (offline) {
+            let missed: Awaited<ReturnType<typeof missedSinceLastAnswer>> | undefined
+            await runtime.commit(async (tx) => {
+              missed = await missedSinceLastAnswer(tx, child.id)
+            }, ctx)
+            const { fires, since } = missed!
+            const fired = Object.entries(fires).map(
+              ([name, count]) => `"${name}" ${count === 1 ? 'once' : `${count} times`}`,
+            )
+            held = ` ${new URL(offline.url).hostname} could not be reached${since === undefined ? '' : ` from ${clock(since)}`} until ${clock(now)}, so this run was held until the network came back.${fired.length ? ` Automations that fired meanwhile, each answered here only by a failed run: ${fired.join(', ')}; this one run catches up on all of them.` : ''}`
+          }
           await child.submit(
             {
               type: 'input',
-              content: `Your previous run stopped with a provider error (${error}). Continue from where you left off; check what you already did and do not redo it.`,
+              content: `Your previous run stopped with a provider error (${error}).${held} Continue from where you left off; check what you already did and do not redo it.`,
               requestId: request,
               whenBusy: 'followUp',
             },
@@ -500,10 +606,12 @@ export default function watchdog(host: ExtensionHost, wake: Wake = createWake())
       const cutOffBySleep =
         providerError &&
         wake.asleep(Math.max(task.startedAt ?? end, end - SLEEP_CUTS_OFF_WITHIN_MS), end)
+      const offline = providerError ? unreachable(error) : undefined
       const { retries, previous } = await continuedFrom(tx, recipient, runInputs)
-      const { hint, temporary }: { hint?: string; temporary: boolean } = cutOffBySleep
-        ? { temporary: true }
-        : (repeatedStall(error, previous) ?? diagnose(error, info.assistant))
+      const { hint, temporary }: { hint?: string; temporary: boolean } =
+        cutOffBySleep || offline
+          ? { temporary: true }
+          : (repeatedStall(error, previous) ?? diagnose(error, info.assistant))
       await tx.createTask(
         Watchdog,
         {
@@ -517,8 +625,9 @@ export default function watchdog(host: ExtensionHost, wake: Wake = createWake())
           retried: retries > 0,
           retries,
           temporary,
-          until: end + retryDelay(retries),
+          until: end + (offline ? WAKE_POLL_MS : retryDelay(retries)),
           ...(cutOffBySleep ? { cutOffBySleep: true as const } : {}),
+          ...(offline ? { offline: { url: offline } } : {}),
         },
         { conversationId: recipient, ownership: { kind: 'conversation' }, background: true },
       )
