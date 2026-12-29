@@ -16,6 +16,41 @@ const wrappers = new Set([
 const packageManagers = new Set(['pnpm', 'npm', 'yarn', 'bun'])
 const flagsWithValue = new Set(['-C', '--dir', '--prefix', '--cwd', '-F', '--filter', '-w'])
 const envFlagsWithValue = new Set(['-u', '--unset'])
+const nodeFlagsWithValue = new Set([
+  '-r',
+  '--require',
+  '--import',
+  '--loader',
+  '--experimental-loader',
+  '-C',
+  '--conditions',
+  '--env-file',
+  '--env-file-if-exists',
+  '--input-type',
+  '--disable-warning',
+  '--unhandled-rejections',
+  '--title',
+  '--watch-path',
+  '--watch-kill-signal',
+  '--test-concurrency',
+  '--test-coverage-branches',
+  '--test-coverage-exclude',
+  '--test-coverage-functions',
+  '--test-coverage-include',
+  '--test-coverage-lines',
+  '--test-global-setup',
+  '--test-isolation',
+  '--experimental-test-isolation',
+  '--test-name-pattern',
+  '--test-random-seed',
+  '--test-reporter',
+  '--test-reporter-destination',
+  '--test-rerun-failures',
+  '--test-shard',
+  '--test-skip-pattern',
+  '--experimental-test-tag-filter',
+  '--test-timeout',
+])
 
 const literal = (word: Command['args'][number] | Command['name']) =>
   word?.type === 'Word' ? word.value : (word?.text ?? '')
@@ -54,9 +89,12 @@ function runsTests([name = '', ...args]: readonly string[]): boolean {
   if (name === 'vitest') return true
   if (name === 'vp') return operands(name, args)[0] === 'test'
   if (name === 'node') {
-    const script = args.findIndex((arg) => !arg.startsWith('-'))
-    const flags = script === -1 ? args : args.slice(0, script)
-    return flags.includes('--test') || /(^|\/)scripts\/test\.ts$/.test(args[script] ?? '')
+    let script = 0
+    while (args[script]?.startsWith('-')) script += nodeFlagsWithValue.has(args[script]) ? 2 : 1
+    return (
+      args.slice(0, script).includes('--test') ||
+      /(^|\/)scripts\/test\.ts$/.test(args[script] ?? '')
+    )
   }
   return false
 }

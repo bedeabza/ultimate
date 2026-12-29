@@ -30,6 +30,10 @@ it('matches test runners wherever they run in a command, alone only as one plain
     'vp test',
     'node --test a.mjs',
     'node scripts/test.ts affected',
+    'node --import ./setup.ts --experimental-strip-types --test tests/a.test.ts',
+    'node --experimental-strip-types --import=./setup.ts --test tests/a.test.ts',
+    'node -r ./setup.cjs --env-file .env -C dev --test-name-pattern "adds two" --test a.test.ts',
+    'node --import ./setup.ts scripts/test.ts affected',
     'CI=1 timeout 600 pnpm test',
     'pnpm vitest run',
     'pnpm exec vitest run x.test.ts',
@@ -71,6 +75,10 @@ it('matches test runners wherever they run in a command, alone only as one plain
     'npm run build',
     'pnpm vite build',
     'node server.ts',
+    'node --import ./setup.ts server.ts --test',
+    'node --import=./setup.ts server.ts --test',
+    'node --import scripts/test.ts server.ts',
+    'node --env-file .env server.ts',
   ])
     expect(testCommand(command)).toBeUndefined()
 })
